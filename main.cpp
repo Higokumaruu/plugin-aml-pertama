@@ -705,8 +705,9 @@ static bool ambilSlotVirtual(TMemFn fn, std::size_t* outSlot)
     if (sizeof(TMemFn) != sizeof(PmfABI)) return false;
     PmfABI pmf{};
     std::memcpy(&pmf, &fn, sizeof(pmf));
-    if ((pmf.ptr & 1u) == 0) return false;
-    if (outSlot != nullptr) *outSlot = static_cast<std::size_t>((pmf.ptr - 1u) / sizeof(void*));
+        if ((pmf.adj & 1) == 0) return false;
+    if (outSlot != nullptr) *outSlot = static_cast<std::size_t>(pmf.ptr / sizeof(void*));
+
     return true;
 }
 
