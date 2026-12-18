@@ -1,7 +1,6 @@
 #include <mod/amlmod.h>
 #include <android/log.h>
 #include <cstddef>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
@@ -52,36 +51,25 @@ static std::string rapikanTeks(const std::string& teks)
     return teks.substr(awal, akhir - awal + 1);
 }
 
-// --- 2. Membuat JutsuPack.ini bawaan jika file belum ada ---
 static void buatConfigBawaan(const std::string& pathIni)
 {
     FILE* f = std::fopen(pathIni.c_str(), "w");
     if (f == nullptr) return;
 
-    std::fprintf(f, "[Umum]\n");
-    std::fprintf(f, "Aktif=%d\n\n", gUmum.aktif ? 1 : 0);
+    std::fprintf(f, "[Umum]\nAktif=%d\n\n", gUmum.aktif ? 1 : 0);
 
-    std::fprintf(f, "[Shunshin]\n");
-    std::fprintf(f, "Aktif=%d\n", gShunshin.aktif ? 1 : 0);
-    std::fprintf(f, "Jarak=%.1f\n", gShunshin.jarak);
-    std::fprintf(f, "Cooldown=%.1f\n\n", gShunshin.cooldown);
+    std::fprintf(f, "[Shunshin]\nAktif=%d\nJarak=%.1f\nCooldown=%.1f\n\n",
+        gShunshin.aktif ? 1 : 0, gShunshin.jarak, gShunshin.cooldown);
 
-    std::fprintf(f, "[ShinraTensei]\n");
-    std::fprintf(f, "Aktif=%d\n", gShinra.aktif ? 1 : 0);
-    std::fprintf(f, "Radius=%.1f\n", gShinra.radius);
-    std::fprintf(f, "Kekuatan=%.1f\n", gShinra.kekuatan);
-    std::fprintf(f, "Cooldown=%.1f\n\n", gShinra.cooldown);
+    std::fprintf(f, "[ShinraTensei]\nAktif=%d\nRadius=%.1f\nKekuatan=%.1f\nCooldown=%.1f\n\n",
+        gShinra.aktif ? 1 : 0, gShinra.radius, gShinra.kekuatan, gShinra.cooldown);
 
-    std::fprintf(f, "[Katon]\n");
-    std::fprintf(f, "Aktif=%d\n", gKaton.aktif ? 1 : 0);
-    std::fprintf(f, "JumlahLedakan=%d\n", gKaton.jumlahLedakan);
-    std::fprintf(f, "JarakAntar=%.1f\n", gKaton.jarakAntar);
-    std::fprintf(f, "Cooldown=%.1f\n", gKaton.cooldown);
+    std::fprintf(f, "[Katon]\nAktif=%d\nJumlahLedakan=%d\nJarakAntar=%.1f\nCooldown=%.1f\n",
+        gKaton.aktif ? 1 : 0, gKaton.jumlahLedakan, gKaton.jarakAntar, gKaton.cooldown);
 
     std::fclose(f);
 }
 
-// --- 3. Membaca isi JutsuPack.ini ke dalam variabel C++ ---
 static void muatConfig(const std::string& pathIni)
 {
     FILE* f = std::fopen(pathIni.c_str(), "r");
@@ -97,9 +85,7 @@ static void muatConfig(const std::string& pathIni)
     while (std::fgets(barisBuffer, sizeof(barisBuffer), f) != nullptr)
     {
         std::string baris = rapikanTeks(barisBuffer);
-
-        if (baris.empty() || baris[0] == ';' || baris[0] == '#')
-            continue;
+        if (baris.empty() || baris[0] == ';' || baris[0] == '#') continue;
 
         if (baris.front() == '[' && baris.back() == ']')
         {
@@ -108,15 +94,14 @@ static void muatConfig(const std::string& pathIni)
         }
 
         std::size_t posisiSama = baris.find('=');
-        if (posisiSama == std::string::npos)
-            continue;
+        if (posisiSama == std::string::npos) continue;
 
         std::string kunci = rapikanTeks(baris.substr(0, posisiSama));
         std::string nilai = rapikanTeks(baris.substr(posisiSama + 1));
 
-        if (bagianAktif == "Umum")
+        if (bagianAktif == "Umum" && kunci == "Aktif")
         {
-            if (kunci == "Aktif") gUmum.aktif = (std::atoi(nilai.c_str()) != 0);
+            gUmum.aktif = (std::atoi(nilai.c_str()) != 0);
         }
         else if (bagianAktif == "Shunshin")
         {
@@ -143,7 +128,6 @@ static void muatConfig(const std::string& pathIni)
     std::fclose(f);
 }
 
-// --- 4. Laporan status konfigurasi ---
 static void tulisLogStatus(const std::string& pathLog)
 {
     FILE* f = std::fopen(pathLog.c_str(), "w");
@@ -161,7 +145,6 @@ static void tulisLogStatus(const std::string& pathLog)
     std::fclose(f);
 }
 
-// --- 5. Cek ketersediaan simbol inti di libGTASA.so (aman, tidak memanggil fungsi) ---
 struct InfoSimbol
 {
     const char* nama;
@@ -173,65 +156,76 @@ static void cekSimbolGTASA(const std::string& pathHasil)
     FILE* f = std::fopen(pathHasil.c_str(), "w");
     if (f == nullptr) return;
 
-    dlerror();
     void* handle = dlopen("libGTASA.so", RTLD_NOLOAD);
-    const char* errHandle = dlerror();
-    bool pakaiDefault = false;
-    if (handle == nullptr)
-    {
-        handle = RTLD_DEFAULT;
-        pakaiDefault = true;
-    }
+    if (handle == nullptr) handle = RTLD_DEFAULT;
 
     constexpr InfoSimbol daftarSimbol[] = {
-        { "CGame::Process()",                     "_ZN5CGame7ProcessEv" },
-        { "FindPlayerPed(int)",                   "_Z13FindPlayerPedi" },
-        { "FindPlayerCoors(int)",                 "_Z15FindPlayerCoorsi" },
-        { "FindPlayerHeading(int)",               "_Z17FindPlayerHeadingi" },
-        { "FindPlayerVehicle(int, bool)",         "_Z17FindPlayerVehicleib" },
-        { "CPools::ms_pPedPool",                  "_ZN6CPools11ms_pPedPoolE" },
-        { "CPools::ms_pVehiclePool",              "_ZN6CPools15ms_pVehiclePoolE" },
-        { "CTimer::ms_fTimeStep",                 "_ZN6CTimer12ms_fTimeStepE" },
-        { "CTimer::m_snTimeInMilliseconds",       "_ZN6CTimer22m_snTimeInMillisecondsE" },
-        { "CPlaceable::SetPosn(float,float,float)", "_ZN10CPlaceable7SetPosnEfff" },
-        { "CTouchInterface::IsTouchDown(int)",    "_ZN15CTouchInterface11IsTouchDownEi" },
-        { "OS_ScreenGetWidth()",                  "_Z17OS_ScreenGetWidthv" },
-        { "OS_ScreenGetHeight()",                 "_Z18OS_ScreenGetHeightv" }
+        // --- Posisi & Teleport (Shunshin) ---
+        { "SetPosn(CVector&)",           "_ZN10CPlaceable7SetPosnERK7CVector" },
+        { "GetPosition()",               "_ZNK10CPlaceable11GetPositionEv" },
+        { "CEntity::SetPosn(fff)",       "_ZN7CEntity7SetPosnEfff" },
+        { "CEntity::Teleport(u8)",       "_ZN7CEntity8TeleportE7CVectorh" },
+        { "CEntity::Teleport(bool)",     "_ZN7CEntity8TeleportE7CVectorb" },
+        { "CPed::Teleport(u8)",          "_ZN4CPed8TeleportE7CVectorh" },
+        { "CPed::Teleport(bool)",        "_ZN4CPed8TeleportE7CVectorb" },
+        { "FindGroundZ(ff)",             "_ZN6CWorld19FindGroundZForCoordEff" },
+        { "FindGroundZ3D",               "_ZN6CWorld21FindGroundZFor3DCoordEfffPbPP7CEntity" },
+
+        // --- Api, Ledakan & Asap (Katon + Shunshin) ---
+        { "AddExplosion(jhfh)",          "_ZN10CExplosion12AddExplosionEP7CEntityS1_14eExplosionType7CVectorjhfh" },
+        { "AddExplosion(jbfb)",          "_ZN10CExplosion12AddExplosionEP7CEntityS1_14eExplosionType7CVectorjbfb" },
+        { "AddExplosion(jbfh)",          "_ZN10CExplosion12AddExplosionEP7CEntityS1_14eExplosionType7CVectorjbfh" },
+        { "StartFire(CVector)",          "_ZN12CFireManager9StartFireE7CVectorfhP7CEntityjah" },
+        { "StartFire(CEntity)",          "_ZN12CFireManager9StartFireEP7CEntityS1_fhja" },
+        { "gFireManager",                "gFireManager" },
+        { "g_fxMan",                     "g_fxMan" },
+        { "CreateFxSystem(u8)",          "_ZN11FxManager_c14CreateFxSystemEPcP5RwV3dP11RwMatrixTagh" },
+        { "CreateFxSystem(bool)",        "_ZN11FxManager_c14CreateFxSystemEPcP5RwV3dP11RwMatrixTagb" },
+        { "FxSystem::PlayAndKill",       "_ZN10FxSystem_c11PlayAndKillEv" },
+
+        // --- Area & Dorongan (Shinra Tensei Mini) ---
+        { "FindObjectsInRange(bool)",    "_ZN6CWorld18FindObjectsInRangeERK7CVectorfbPssPP7CEntitybbbbb" },
+        { "FindObjectsInRange(u8)",      "_ZN6CWorld18FindObjectsInRangeERK7CVectorfhPssPP7CEntityhhhhh" },
+        { "ApplyMoveForce(CVector)",     "_ZN9CPhysical14ApplyMoveForceE7CVector" },
+        { "ApplyForce(bool)",            "_ZN9CPhysical10ApplyForceE7CVectorS0_b" },
+        { "ApplyForce(u8)",              "_ZN9CPhysical10ApplyForceE7CVectorS0_h" },
+        { "ApplyTurnForce",              "_ZN9CPhysical14ApplyTurnForceE7CVectorS0_" },
+
+        // --- Teks di Layar (Notifikasi Jutsu) ---
+        { "SetHelpMessage(PKcbbb)",      "_ZN4CHud14SetHelpMessageEPKcbbb" },
+        { "SetHelpMessage(PKtbbb)",      "_ZN4CHud14SetHelpMessageEPKtbbb" },
+        { "SetHelpMessage(PKcb)",        "_ZN4CHud14SetHelpMessageEPKcb" },
+        { "AddMessageJumpQ(Ptjtb)",      "_ZN9CMessages15AddMessageJumpQEPtjtb" },
+        { "AddMessageJumpQ(Pcjtb)",      "_ZN9CMessages15AddMessageJumpQEPcjtb" },
+        { "AddMessageJumpQ(Ptjth)",      "_ZN9CMessages15AddMessageJumpQEPtjth" },
+
+        // --- JNI / Activity (Tombol Overlay Opsi C) ---
+        { "globalActivity",              "globalActivity" },
+        { "g_pActivity",                 "g_pActivity" },
+        { "vm",                          "vm" },
+        { "g_vm",                        "g_vm" },
+        { "JNI_OnLoad",                  "JNI_OnLoad" },
+        { "NVEventGetActivity(C)",       "NVEventGetActivity" },
+        { "NVEventGetActivity(C++)",     "_Z18NVEventGetActivityv" },
+        { "NvUtilGetJavaVM",             "_Z15NvUtilGetJavaVMv" },
+        { "OS_ThreadGetJNIEnv",          "_Z18OS_ThreadGetJNIEnvv" }
     };
 
-    constexpr std::size_t jumlahSimbol = sizeof(daftarSimbol) / sizeof(daftarSimbol[0]);
-    std::size_t jumlahAda = 0;
+    constexpr std::size_t jumlah = sizeof(daftarSimbol) / sizeof(daftarSimbol[0]);
+    std::size_t ada = 0;
 
-    std::fprintf(f, "=== CEK SIMBOL LIBGTASA.SO ===\n");
-    std::fprintf(f, "Sumber: %s\n", pakaiDefault ? "RTLD_DEFAULT (fallback)" : "libGTASA.so (RTLD_NOLOAD)");
-    if (pakaiDefault && errHandle != nullptr)
+    std::fprintf(f, "=== CEK SIMBOL TAHAP 2 ===\n\n");
+    for (std::size_t i = 0; i < jumlah; ++i)
     {
-        std::fprintf(f, "Catatan dlopen: %s\n", errHandle);
-    }
-    std::fprintf(f, "\n");
-
-    for (std::size_t i = 0; i < jumlahSimbol; ++i)
-    {
-        void* addr = dlsym(handle, daftarSimbol[i].simbol);
-        if (addr != nullptr)
-        {
-            ++jumlahAda;
-            std::fprintf(f, "[ADA]       %s -> 0x%llx\n",
-                daftarSimbol[i].nama,
-                static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(addr)));
-        }
-        else
-        {
-            std::fprintf(f, "[TIDAK ADA] %s (%s)\n", daftarSimbol[i].nama, daftarSimbol[i].simbol);
-        }
+        bool ketemu = (dlsym(handle, daftarSimbol[i].simbol) != nullptr);
+        if (ketemu) ++ada;
+        std::fprintf(f, "%s %s\n", ketemu ? "[ADA]" : "[NO ]", daftarSimbol[i].nama);
     }
 
-    std::fprintf(f, "\nTotal ketemu: %zu dari %zu\n", jumlahAda, jumlahSimbol);
-    std::fprintf(f, "Catatan: TIDAK ADA bisa berarti simbol disembunyikan atau beda tipe parameter.\n");
+    std::fprintf(f, "\nTotal ketemu: %zu dari %zu\n", ada, jumlah);
     std::fclose(f);
 }
 
-// --- 6. Titik mulai saat game dibuka ---
 extern "C" void OnModLoad()
 {
     if (aml == nullptr) return;
@@ -240,22 +234,11 @@ extern "C" void OnModLoad()
     if (rawPath == nullptr || rawPath[0] == '\0') return;
 
     std::string folderConfig(rawPath);
-    if (folderConfig.back() != '/')
-    {
-        folderConfig += '/';
-    }
+    if (folderConfig.back() != '/') folderConfig += '/';
 
-    std::string pathIni = folderConfig + "JutsuPack.ini";
-    std::string pathLog = folderConfig + "JutsuPack_status.txt";
-    std::string pathCek = folderConfig + "JutsuPack_cek_gtasa.txt";
+    muatConfig(folderConfig + "JutsuPack.ini");
+    tulisLogStatus(folderConfig + "JutsuPack_status.txt");
+    cekSimbolGTASA(folderConfig + "JutsuPack_cek_gtasa.txt");
 
-    muatConfig(pathIni);
-    tulisLogStatus(pathLog);
-    cekSimbolGTASA(pathCek);
-
-    __android_log_print(
-        ANDROID_LOG_INFO,
-        "JutsuPack",
-        "JutsuPack v0.1 + cek simbol selesai dijalankan!"
-    );
+    __android_log_print(ANDROID_LOG_INFO, "JutsuPack", "Cek simbol tahap 2 selesai.");
 }
