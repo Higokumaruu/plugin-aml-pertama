@@ -490,4 +490,258 @@ static void buatTombolDiUI(void* /*data*/)
         jobject gd = env->NewObject(clsGD, midGDCtor);
         if (gd != nullptr && !cekErrorJNI(env, "new GradientDrawable"))
         {
-            env->CallVoidMethod(gd, midGD
+            env->CallVoidMethod(gd, midGDShape, 0); // RECTANGLE
+            env->CallVoidMethod(gd, midGDColor, static_cast<jint>(gWarnaIsi[i]));
+            env->CallVoidMethod(gd, midGDStroke, tebalGarisPx, static_cast<jint>(gWarnaGaris[i]));
+            env->CallVoidMethod(gd, midGDRadius, static_cast<jfloat>(sudutPx));
+            if (midSetBg) env->CallVoidMethod(btn, midSetBg, gd);
+            env->DeleteLocalRef(gd);
+        }
+
+        env->CallVoidMethod(btn, gMidSetChecked, JNI_FALSE);
+        setTeksTombol(env, btn, gLabelSiap[i]);
+
+        jobject llp = env->NewObject(clsLLP, midLLPCtor, ukuranPx, ukuranPx);
+        if (llp != nullptr)
+        {
+            int mKanan = (!gTombol.susunanVertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
+            int mBawah = (gTombol.susunanVertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
+            env->CallVoidMethod(llp, midLLPMargins, 0, 0, mKanan, mBawah);
+            env->CallVoidMethod(ll, midLLAddView, btn, llp);
+            env->DeleteLocalRef(llp);
+        }
+
+        gBtnRef[i] = env->NewGlobalRef(btn);
+        gDetikTerakhir[i] = 0;
+        env->DeleteLocalRef(btn);
+        ++jumlahTombolAktif;
+    }
+
+    if (jumlahTombolAktif == 0)
+    {
+        tulisLogTombol("Info: Semua jutsu nonaktif di JutsuPack.ini, tombol tidak ditampilkan.");
+        env->DeleteLocalRef(ll);
+        env->DeleteLocalRef(clsActivity);
+        env->DeleteLocalRef(clsLL);
+        env->DeleteLocalRef(clsLLP);
+        env->DeleteLocalRef(clsFLP);
+        env->DeleteLocalRef(clsToggle);
+        env->DeleteLocalRef(clsGD);
+        gTombolDibuat.store(true);
+        return;
+    }
+
+    // Tempel ke Activity di sisi kanan (Gravity.TOP | Gravity.RIGHT = 48 | 5 = 53)
+    jobject flp = env->NewObject(clsFLP, midFLPCtor, -2, -2, 53);
+    if (flp != nullptr)
+    {
+        env->CallVoidMethod(flp, midFLPMargins, 0, marginAtasPx, marginKananPx, 0);
+        env->CallVoidMethod(act, midAddContent, ll, flp);
+        env->DeleteLocalRef(flp);
+    }
+
+    bool adaError = cekErrorJNI(env, "addContentView");
+    if (!adaError)
+    {
+        gActivityRef = env->NewGlobalRef(act);
+        gContainerRef = env->NewGlobalRef(ll);
+        gTombolDibuat.store(true);
+
+        char buf[180];
+        std::snprintf(buf, sizeof(buf),
+            "BERHASIL membuat %d tombol! Layar=%dx%d DPI=%d UkuranPx=%d AtasPx=%d KananPx=%d",
+            jumlahTombolAktif, wLayar, hLayar, dpi, ukuranPx, marginAtasPx, marginKananPx);
+        tulisLogTombol(buf);
+        aml->ShowToast(false, "Jutsu Pack v0.2: %d tombol aktif!", jumlahTombolAktif);
+    }
+    else
+    {
+        bersihkanRefTombol(env);
+    }
+
+    env->DeleteLocalRef(ll);
+    env->DeleteLocalRef(clsActivity);
+    env->DeleteLocalRef(clsLL);
+    env->DeleteLocalRef(clsLLP);
+    env->DeleteLocalRef(clsFLP);
+    env->DeleteLocalRef(clsToggle);
+    env->DeleteLocalRef(clsGD);
+}
+
+static void pollTombolDiUI(void* /*data*/)
+{
+    LepasTaskGuard lepas;
+    if (aml == nullptr || !gTombolDibuat.load()) return;
+
+    JNIEnv* env = aml->GetJNIEnvironment();
+    if (env == nullptr || !gMidIsChecked || !gMidSetChecked) return;
+
+    double sekarang = waktuSekarangDetik();
+    float cooldownJutsu[JUMLAH_JUTSU] = { gShunshin.cooldown, gShinra.cooldown, gKaton.cooldown };
+
+    for (int i = 0; i < JUMLAH_JUTSU; ++i)
+    {
+        jobject btn = gBtnRef[i];
+        if (btn == nullptr) continue;
+
+        jboolean tertekan = env->CallBooleanMethod(btn, gMidIsChecked);
+        if (cekErrorJNI(env, "isChecked")) continue;
+
+        if (tertekan == JNI_TRUE)
+        {
+            env->CallVoidMethod(btn, gMidSetChecked, JNI_FALSE);
+            cekErrorJNI(env, "setChecked(false)");
+
+            if (sekarang >= gCooldownSampai[i])
+            {
+                gCooldownSampai[i] = sekarang + static_cast<double>(cooldownJutsu[i]);
+                ++gJumlahKetuk[i];
+
+                aml->DoVibro(25);
+                aml->ShowToast(false, "%s! (Tes Tombol #%d - CD %.1fs)",
+                    gNamaJutsu[i], gJumlahKetuk[i], cooldownJutsu[i]);
+
+                char buf[140];
+                std::snprintf(buf, sizeof(buf), "TOMBOL DIKETUK: %s (total #%d, CD=%.1fs)",
+                    gNamaJutsu[i], gJumlahKetuk[i], cooldownJutsu[i]);
+                tulisLogTombol(buf);
+            }
+        }
+
+        // Hitung & perbarui tampilan cooldown hanya saat angka detiknya berubah
+        double sisa = gCooldownSampai[i] - sekarang;
+        int detikTampil = (sisa > 0.0) ? static_cast<int>(std::ceil(sisa)) : 0;
+        if (detikTampil != gDetikTerakhir[i])
+        {
+            gDetikTerakhir[i] = detikTampil;
+            if (detikTampil > 0)
+            {
+                char labelCd[16];
+                std::snprintf(labelCd, sizeof(labelCd), "%ds", detikTampil);
+                setTeksTombol(env, btn, labelCd);
+                if (gMidSetAlpha) env->CallVoidMethod(btn, gMidSetAlpha, static_cast<jfloat>(gAlphaSiap * 0.45f));
+            }
+            else
+            {
+                setTeksTombol(env, btn, gLabelSiap[i]);
+                if (gMidSetAlpha) env->CallVoidMethod(btn, gMidSetAlpha, static_cast<jfloat>(gAlphaSiap));
+            }
+        }
+    }
+}
+
+// =======================================================
+// 6. HOOK CGame::Process() (DETAK JANTUNG GAME)
+// =======================================================
+static void Hook_CGameProcess()
+{
+    if (Orig_CGameProcess != nullptr)
+    {
+        Orig_CGameProcess();
+    }
+
+    if (!gGameLoopPernahJalan)
+    {
+        gGameLoopPernahJalan = true;
+        tulisLogTombol("CGame::Process() berjalan! Siap memasang tombol...");
+    }
+
+    if (!gUmum.aktif || aml == nullptr || !aml->IsAppInForeground()) return;
+
+    double sekarang = waktuSekarangDetik();
+
+    if (!gTombolDibuat.load())
+    {
+        if (sekarang - gWaktuCobaBuat >= 1.0 && !gTaskSedangJalan.exchange(true))
+        {
+            gWaktuCobaBuat = sekarang;
+            if (!aml->PushToJavaUIThread(buatTombolDiUI, nullptr))
+            {
+                gTaskSedangJalan.store(false);
+                tulisLogTombol("GAGAL: PushToJavaUIThread(buatTombolDiUI) return false.");
+            }
+        }
+    }
+    else
+    {
+        // Cek ketukan tombol & update cooldown tiap 0.08 detik (ringan di CPU)
+        if (sekarang - gWaktuPollTerakhir >= 0.08 && !gTaskSedangJalan.exchange(true))
+        {
+            gWaktuPollTerakhir = sekarang;
+            if (!aml->PushToJavaUIThread(pollTombolDiUI, nullptr))
+            {
+                gTaskSedangJalan.store(false);
+            }
+        }
+    }
+}
+
+// =======================================================
+// 7. TITIK MULAI SAAT GAME DIBUKA
+// =======================================================
+extern "C" void OnModLoad()
+{
+    if (aml == nullptr) return;
+
+    const char* rawPath = aml->GetConfigPath();
+    if (rawPath == nullptr || rawPath[0] == '\0') return;
+
+    std::string folderConfig(rawPath);
+    if (folderConfig.back() != '/') folderConfig += '/';
+
+    std::string pathIni = folderConfig + "JutsuPack.ini";
+    std::string pathStatus = folderConfig + "JutsuPack_status.txt";
+    gPathLogTombol = folderConfig + "JutsuPack_tombol_log.txt";
+
+    tulisLogTombol("=== LOG TOMBOL JUTSU PACK v0.2 ===", true);
+    muatConfig(pathIni);
+    tulisLogStatus(pathStatus);
+
+    if (!gUmum.aktif)
+    {
+        tulisLogTombol("Mod nonaktif di JutsuPack.ini (Umum -> Aktif=0).");
+        return;
+    }
+
+    // Pasang hook ke CGame::Process()
+    void* handleGTASA = aml->GetLibHandle("libGTASA.so");
+    if (handleGTASA == nullptr)
+    {
+        handleGTASA = dlopen("libGTASA.so", RTLD_NOLOAD);
+    }
+
+    if (handleGTASA == nullptr)
+    {
+        tulisLogTombol("GAGAL: handle libGTASA.so tidak ditemukan.");
+        return;
+    }
+
+    uintptr_t addrProcess = aml->GetSym(handleGTASA, "_ZN5CGame7ProcessEv");
+    if (addrProcess == 0)
+    {
+        addrProcess = reinterpret_cast<uintptr_t>(dlsym(handleGTASA, "_ZN5CGame7ProcessEv"));
+    }
+
+    if (addrProcess == 0)
+    {
+        tulisLogTombol("GAGAL: Simbol CGame::Process() tidak ditemukan.");
+        return;
+    }
+
+    bool okHook = aml->Hook(
+        reinterpret_cast<void*>(addrProcess),
+        reinterpret_cast<void*>(Hook_CGameProcess),
+        reinterpret_cast<void**>(&Orig_CGameProcess)
+    );
+
+    if (okHook && Orig_CGameProcess != nullptr)
+    {
+        tulisLogTombol("Hook CGame::Process() BERHASIL dipasang!");
+    }
+    else
+    {
+        tulisLogTombol("GAGAL memasang Hook CGame::Process().");
+    }
+
+    __android_log_print(ANDROID_LOG_INFO, "JutsuPack", "JutsuPack v0.2 dimuat.");
+}
