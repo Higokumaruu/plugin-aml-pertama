@@ -731,11 +731,11 @@ static void jalankanShunshin()
         return;
     }
 
-    void* cj = gFnFindPlayerPed(-1);
+    void* cj = gFnFindPlayerPed(0);
     if (cj == nullptr) return;
 
     // Hanya aktif saat idle / jalan kaki
-    if (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(-1, false) != nullptr)
+    if (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(0, false) != nullptr)
     {
         tulisLogTombol("SHUNSHIN batal: CJ sedang di kendaraan.");
         if (gBisaShowToast && aml != nullptr)
@@ -743,8 +743,8 @@ static void jalankanShunshin()
         return;
     }
 
-    CVector posAwal = gFnFindPlayerCoors(-1);
-    float arah = gFnFindPlayerHeading(-1);
+    CVector posAwal = gFnFindPlayerCoors(0);
+    float arah = gFnFindPlayerHeading(0);
     float dx = -std::sin(arah);
     float dy = std::cos(arah);
 
