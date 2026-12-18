@@ -815,12 +815,7 @@ static void jalankanShunshin()
         posAwal.x, posAwal.y, posAwal.z, posAkhir.x, posAkhir.y, posAkhir.z, kenaPed);
     tulisLogTombol(logBuf);
 
-    if (gBisaShowToast && aml != nullptr)
-    {
-        if (kenaPed > 0)
-            aml->ShowToast(false, "Shunshin! (%d kena)", kenaPed);
-        else
-            aml->ShowToast(false, "Shunshin!");
+     
     }
 }
 
