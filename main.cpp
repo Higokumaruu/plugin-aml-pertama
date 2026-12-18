@@ -817,7 +817,7 @@ static void jalankanShunshin()
 
      
     }
-}
+
 
 static void pollTombolDiUI(void* /*data*/)
 {
