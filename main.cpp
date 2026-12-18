@@ -584,6 +584,248 @@ static void buatTombolDiUI(void* /*data*/)
     env->DeleteLocalRef(clsGD);
 }
 
+// ==========================================
+// 5B. FUNGSI JURUS TAHAP 4 (SHUNSHIN)
+// ==========================================
+struct CVector
+{
+    float x;
+    float y;
+    float z;
+};
+
+using FnFindPlayerPed       = void* (*)(int);
+using FnFindPlayerVehicle   = void* (*)(int, bool);
+using FnFindPlayerCoors     = CVector (*)(int);
+using FnFindPlayerHeading   = float (*)(int);
+using FnTeleport            = void (*)(void*, CVector, std::uint8_t);
+using FnFindGroundZ2D       = float (*)(float, float);
+using FnFindGroundZ3D       = float (*)(float, float, float, bool*, void**);
+using FnCreateFxSystem      = void* (*)(void*, const char*, CVector*, void*, std::uint8_t);
+using FnPlayAndKill         = void (*)(void*);
+using FnFindObjectsInRange  = void (*)(const CVector*, float, bool, short*, short, void**, bool, bool, bool, bool, bool);
+using FnApplyMoveForce      = void (*)(void*, CVector);
+using FnGenerateDamageEvent = void (*)(void*, void*, int, int, int, int);
+
+static std::atomic<bool> gMintaShunshin(false);
+static bool gSudahLogFxShunshin = false;
+
+static FnFindPlayerPed       gFnFindPlayerPed       = nullptr;
+static FnFindPlayerVehicle   gFnFindPlayerVehicle   = nullptr;
+static FnFindPlayerCoors     gFnFindPlayerCoors     = nullptr;
+static FnFindPlayerHeading   gFnFindPlayerHeading   = nullptr;
+static FnTeleport            gFnTeleport            = nullptr;
+static FnFindGroundZ2D       gFnFindGroundZ2D       = nullptr;
+static FnFindGroundZ3D       gFnFindGroundZ3D       = nullptr;
+static void*                 gPtrFxMan              = nullptr;
+static FnCreateFxSystem      gFnCreateFxSystem      = nullptr;
+static FnPlayAndKill         gFnPlayAndKill         = nullptr;
+static FnFindObjectsInRange  gFnFindObjectsInRange  = nullptr;
+static FnApplyMoveForce      gFnApplyMoveForce      = nullptr;
+static FnGenerateDamageEvent gFnGenerateDamageEvent = nullptr;
+
+static std::uintptr_t cariSimbolGTASA(void* handle, const char* nama)
+{
+    if (handle == nullptr || nama == nullptr) return 0;
+    std::uintptr_t addr = 0;
+    if (aml != nullptr) addr = aml->GetSym(handle, nama);
+    if (addr == 0) addr = reinterpret_cast<std::uintptr_t>(dlsym(handle, nama));
+    return addr;
+}
+
+static std::uintptr_t cariSimbolPilih(void* handle, const char* label, const char* const* daftar, int jumlah)
+{
+    for (int i = 0; i < jumlah; ++i)
+    {
+        std::uintptr_t addr = cariSimbolGTASA(handle, daftar[i]);
+        if (addr != 0)
+        {
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "SIMBOL [ADA] %-19s -> %s", label, daftar[i]);
+            tulisLogTombol(buf);
+            return addr;
+        }
+    }
+    char buf[120];
+    std::snprintf(buf, sizeof(buf), "SIMBOL [NO ] %-19s", label);
+    tulisLogTombol(buf);
+    return 0;
+}
+
+static void muatSimbolJurus(void* handle)
+{
+    const char* sPed[]      = { "_Z13FindPlayerPedi" };
+    const char* sVeh[]      = { "_Z17FindPlayerVehicleib" };
+    const char* sCoors[]    = { "_Z15FindPlayerCoorsi" };
+    const char* sHeading[]  = { "_Z17FindPlayerHeadingi" };
+    const char* sTp[]       = { "_ZN4CPed8TeleportE7CVectorh", "_ZN7CEntity8TeleportE7CVectorh" };
+    const char* sGz2D[]     = { "_ZN6CWorld19FindGroundZForCoordEff" };
+    const char* sGz3D[]     = { "_ZN6CWorld21FindGroundZFor3DCoordEfffPbPP7CEntity" };
+    const char* sFxMan[]    = { "g_fxMan" };
+    const char* sFxCreate[] = {
+        "_ZN11FxManager_c14CreateFxSystemEPcP5RwV3dP11RwMatrixTagh",
+        "_ZN11FxManager_c14CreateFxSystemEPKcP5RwV3dP11RwMatrixTagh",
+        "_ZN11FxManager_c14CreateFxSystemEPcP5RwV3dP8RwMatrixh",
+        "_ZN11FxManager_c14CreateFxSystemEPKcP5RwV3dP8RwMatrixh"
+    };
+    const char* sFxPlay[]   = { "_ZN10FxSystem_c11PlayAndKillEv", "_ZN8FxSystem11PlayAndKillEv" };
+    const char* sRange[]    = { "_ZN6CWorld18FindObjectsInRangeERK7CVectorfbPssPP7CEntitybbbbb" };
+    const char* sMoveF[]    = { "_ZN9CPhysical14ApplyMoveForceE7CVector" };
+    const char* sDmg[]      = {
+        "_ZN7CWeapon19GenerateDamageEventEP4CPedP7CEntity11eWeaponTypei14ePedPieceTypesi",
+        "_ZN7CWeapon19GenerateDamageEventEP4CPedP7CEntity11eWeaponTypej14ePedPieceTypesi"
+    };
+    // Probe tambahan untuk Tahap 5 (Shinra) & Tahap 6 (Katon)
+    const char* sExp[]      = {
+        "_ZN10CExplosion12AddExplosionEP7CEntityS1_14eExplosionType7CVectorjhfh",
+        "_ZN10CExplosion12AddExplosionEP7CEntityS1_j7CVectorjhfh"
+    };
+    const char* sFireMan[]  = { "gFireManager" };
+    const char* sFireEnt[]  = { "_ZN12CFireManager9StartFireEP7CEntityS1_fhjh" };
+    const char* sFireVec[]  = { "_ZN12CFireManager9StartFireE7CVectorffhjh" };
+    const char* sTurnF[]    = { "_ZN9CPhysical14ApplyTurnForceE7CVectorS0_" };
+
+    gFnFindPlayerPed       = reinterpret_cast<FnFindPlayerPed>(cariSimbolPilih(handle, "FindPlayerPed", sPed, 1));
+    gFnFindPlayerVehicle   = reinterpret_cast<FnFindPlayerVehicle>(cariSimbolPilih(handle, "FindPlayerVehicle", sVeh, 1));
+    gFnFindPlayerCoors     = reinterpret_cast<FnFindPlayerCoors>(cariSimbolPilih(handle, "FindPlayerCoors", sCoors, 1));
+    gFnFindPlayerHeading   = reinterpret_cast<FnFindPlayerHeading>(cariSimbolPilih(handle, "FindPlayerHeading", sHeading, 1));
+    gFnTeleport            = reinterpret_cast<FnTeleport>(cariSimbolPilih(handle, "Teleport", sTp, 2));
+    gFnFindGroundZ2D       = reinterpret_cast<FnFindGroundZ2D>(cariSimbolPilih(handle, "FindGroundZ2D", sGz2D, 1));
+    gFnFindGroundZ3D       = reinterpret_cast<FnFindGroundZ3D>(cariSimbolPilih(handle, "FindGroundZ3D", sGz3D, 1));
+    gPtrFxMan              = reinterpret_cast<void*>(cariSimbolPilih(handle, "g_fxMan", sFxMan, 1));
+    gFnCreateFxSystem      = reinterpret_cast<FnCreateFxSystem>(cariSimbolPilih(handle, "CreateFxSystem", sFxCreate, 4));
+    gFnPlayAndKill         = reinterpret_cast<FnPlayAndKill>(cariSimbolPilih(handle, "PlayAndKill", sFxPlay, 2));
+    gFnFindObjectsInRange  = reinterpret_cast<FnFindObjectsInRange>(cariSimbolPilih(handle, "FindObjectsInRange", sRange, 1));
+    gFnApplyMoveForce      = reinterpret_cast<FnApplyMoveForce>(cariSimbolPilih(handle, "ApplyMoveForce", sMoveF, 1));
+    gFnGenerateDamageEvent = reinterpret_cast<FnGenerateDamageEvent>(cariSimbolPilih(handle, "GenerateDamageEvent", sDmg, 2));
+
+    (void)cariSimbolPilih(handle, "AddExplosion(probe)", sExp, 2);
+    (void)cariSimbolPilih(handle, "gFireManager(probe)", sFireMan, 1);
+    (void)cariSimbolPilih(handle, "StartFireEnt(probe)", sFireEnt, 1);
+    (void)cariSimbolPilih(handle, "StartFireVec(probe)", sFireVec, 1);
+    (void)cariSimbolPilih(handle, "ApplyTurnForce(prb)", sTurnF, 1);
+}
+
+static bool munculkanAsapShunshin(const CVector& pos)
+{
+    if (gPtrFxMan == nullptr || gFnCreateFxSystem == nullptr || gFnPlayAndKill == nullptr)
+        return false;
+    CVector p = pos;
+    void* fx = gFnCreateFxSystem(gPtrFxMan, "riot_smoke", &p, nullptr, 1);
+    if (fx == nullptr)
+        fx = gFnCreateFxSystem(gPtrFxMan, "prt_smokeII_3_expand", &p, nullptr, 1);
+    if (fx != nullptr)
+    {
+        gFnPlayAndKill(fx);
+        return true;
+    }
+    return false;
+}
+
+static void jalankanShunshin()
+{
+    if (!gShunshin.aktif) return;
+    if (!gFnFindPlayerPed || !gFnFindPlayerCoors || !gFnFindPlayerHeading || !gFnTeleport)
+    {
+        tulisLogTombol("SHUNSHIN GAGAL: simbol dasar belum lengkap.");
+        if (gBisaShowToast && aml != nullptr)
+            aml->ShowToast(false, "Shunshin: simbol belum siap (cek log)");
+        return;
+    }
+
+    void* cj = gFnFindPlayerPed(-1);
+    if (cj == nullptr) return;
+
+    // Hanya aktif saat idle / jalan kaki
+    if (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(-1, false) != nullptr)
+    {
+        tulisLogTombol("SHUNSHIN batal: CJ sedang di kendaraan.");
+        if (gBisaShowToast && aml != nullptr)
+            aml->ShowToast(false, "Shunshin hanya saat jalan kaki!");
+        return;
+    }
+
+    CVector posAwal = gFnFindPlayerCoors(-1);
+    float arah = gFnFindPlayerHeading(-1);
+    float dx = -std::sin(arah);
+    float dy = std::cos(arah);
+
+    CVector posAkhir = {
+        posAwal.x + dx * gShunshin.jarak,
+        posAwal.y + dy * gShunshin.jarak,
+        posAwal.z + 0.25f
+    };
+
+    bool adaTanah = false;
+    void* entTanah = nullptr;
+    if (gFnFindGroundZ3D != nullptr)
+    {
+        float gz = gFnFindGroundZ3D(posAkhir.x, posAkhir.y, posAwal.z + 2.5f, &adaTanah, &entTanah);
+        if (adaTanah && std::fabs(gz - posAwal.z) <= 15.0f)
+            posAkhir.z = gz + 1.0f;
+    }
+    if (!adaTanah && gFnFindGroundZ2D != nullptr)
+    {
+        float gz2 = gFnFindGroundZ2D(posAkhir.x, posAkhir.y);
+        if (std::fabs(gz2 - posAwal.z) <= 10.0f)
+            posAkhir.z = gz2 + 1.0f;
+    }
+
+    bool asapAwal = munculkanAsapShunshin(posAwal);
+    gFnTeleport(cj, posAkhir, 0);
+    bool asapAkhir = munculkanAsapShunshin(posAkhir);
+
+    if (!gSudahLogFxShunshin)
+    {
+        gSudahLogFxShunshin = true;
+        char logFx[100];
+        std::snprintf(logFx, sizeof(logFx), "SHUNSHIN FX asap: awal=%d akhir=%d",
+            asapAwal ? 1 : 0, asapAkhir ? 1 : 0);
+        tulisLogTombol(logFx);
+    }
+
+    int kenaPed = 0;
+    if (gFnFindObjectsInRange != nullptr)
+    {
+        void* daftar[16] = {};
+        short jumlah = 0;
+        gFnFindObjectsInRange(&posAkhir, 3.5f, false, &jumlah, 16, daftar, false, false, true, false, false);
+        if (jumlah > 16) jumlah = 16;
+
+        for (int i = 0; i < static_cast<int>(jumlah); ++i)
+        {
+            void* ent = daftar[i];
+            if (ent == nullptr || ent == cj) continue;
+
+            if (gFnGenerateDamageEvent != nullptr)
+            {
+                // WEAPON_FALL (54), damage 45, torso (3)
+                gFnGenerateDamageEvent(ent, cj, 54, 45, 3, 0);
+            }
+            if (gFnApplyMoveForce != nullptr)
+            {
+                CVector gaya = { dx * 14.0f, dy * 14.0f, 14.0f };
+                gFnApplyMoveForce(ent, gaya);
+            }
+            ++kenaPed;
+        }
+    }
+
+    char logBuf[140];
+    std::snprintf(logBuf, sizeof(logBuf),
+        "SHUNSHIN OK: (%.1f,%.1f,%.1f) -> (%.1f,%.1f,%.1f) kena=%d",
+        posAwal.x, posAwal.y, posAwal.z, posAkhir.x, posAkhir.y, posAkhir.z, kenaPed);
+    tulisLogTombol(logBuf);
+
+    if (gBisaShowToast && aml != nullptr)
+    {
+        if (kenaPed > 0)
+            aml->ShowToast(false, "Shunshin! (%d kena)", kenaPed);
+        else
+            aml->ShowToast(false, "Shunshin!");
+    }
+}
+
 static void pollTombolDiUI(void* /*data*/)
 {
     LepasTaskGuard lepas;
@@ -615,9 +857,16 @@ static void pollTombolDiUI(void* /*data*/)
 
                                 if (gBisaDoVibro) aml->DoVibro(25);
                 
-                                if (gBisaShowToast) aml->ShowToast(false, "%s! (Tes Tombol #%d - CD %.1fs)",
+                                if (i == 0)
+{
+    gMintaShunshin.store(true);
+}
+else if (gBisaShowToast)
+{
+    aml->ShowToast(false, "%s! (Tes Tombol #%d - CD %.1fs)",
+        gNamaJutsu[i], gJumlahKetuk[i], cooldownJutsu[i]);
+}
 
-                    gNamaJutsu[i], gJumlahKetuk[i], cooldownJutsu[i]);
 
                 char buf[140];
                 std::snprintf(buf, sizeof(buf), "TOMBOL DIKETUK: %s (total #%d, CD=%.1fs)",
@@ -666,6 +915,11 @@ static void Hook_CGameProcess()
 
         if (!gUmum.aktif || aml == nullptr || !gBisaPushUI) return;
 
+        if (gMintaShunshin.exchange(false))
+    {
+        jalankanShunshin();
+    }
+    
 
     double sekarang = waktuSekarangDetik();
 
@@ -809,6 +1063,7 @@ extern "C" void OnModLoad()
         tulisLogTombol("GAGAL: handle libGTASA.so tidak ditemukan.");
         return;
     }
+muatSimbolJurus(handleGTASA);
 
     uintptr_t addrProcess = aml->GetSym(handleGTASA, "_ZN5CGame7ProcessEv");
     if (addrProcess == 0)
