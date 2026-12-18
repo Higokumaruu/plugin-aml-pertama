@@ -1,8 +1,10 @@
 #include <mod/amlmod.h>
 #include <android/log.h>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <dlfcn.h>
 #include <string>
 
 MYMOD(net.higokumaruu.jutsupack, Jutsu Pack, 0.1, Higokumaruu)
@@ -37,13 +39,11 @@ struct PengaturanKaton
     float cooldown = 5.0f;
 };
 
-// Disimpan di luar fungsi supaya nanti bisa dipakai semua jutsu
 static PengaturanUmum gUmum;
 static PengaturanShunshin gShunshin;
 static PengaturanShinra gShinra;
 static PengaturanKaton gKaton;
 
-// Merapikan spasi atau karakter enter di awal/akhir teks
 static std::string rapikanTeks(const std::string& teks)
 {
     std::size_t awal = teks.find_first_not_of(" \t\r\n");
@@ -143,7 +143,7 @@ static void muatConfig(const std::string& pathIni)
     std::fclose(f);
 }
 
-// --- 4. Menulis hasil bacaan ke file laporan untuk dites di ZArchiver ---
+// --- 4. Laporan status konfigurasi ---
 static void tulisLogStatus(const std::string& pathLog)
 {
     FILE* f = std::fopen(pathLog.c_str(), "w");
@@ -161,7 +161,77 @@ static void tulisLogStatus(const std::string& pathLog)
     std::fclose(f);
 }
 
-// --- 5. Titik mulai saat game dibuka ---
+// --- 5. Cek ketersediaan simbol inti di libGTASA.so (aman, tidak memanggil fungsi) ---
+struct InfoSimbol
+{
+    const char* nama;
+    const char* simbol;
+};
+
+static void cekSimbolGTASA(const std::string& pathHasil)
+{
+    FILE* f = std::fopen(pathHasil.c_str(), "w");
+    if (f == nullptr) return;
+
+    dlerror();
+    void* handle = dlopen("libGTASA.so", RTLD_NOLOAD);
+    const char* errHandle = dlerror();
+    bool pakaiDefault = false;
+    if (handle == nullptr)
+    {
+        handle = RTLD_DEFAULT;
+        pakaiDefault = true;
+    }
+
+    constexpr InfoSimbol daftarSimbol[] = {
+        { "CGame::Process()",                     "_ZN5CGame7ProcessEv" },
+        { "FindPlayerPed(int)",                   "_Z13FindPlayerPedi" },
+        { "FindPlayerCoors(int)",                 "_Z15FindPlayerCoorsi" },
+        { "FindPlayerHeading(int)",               "_Z17FindPlayerHeadingi" },
+        { "FindPlayerVehicle(int, bool)",         "_Z17FindPlayerVehicleib" },
+        { "CPools::ms_pPedPool",                  "_ZN6CPools11ms_pPedPoolE" },
+        { "CPools::ms_pVehiclePool",              "_ZN6CPools15ms_pVehiclePoolE" },
+        { "CTimer::ms_fTimeStep",                 "_ZN6CTimer12ms_fTimeStepE" },
+        { "CTimer::m_snTimeInMilliseconds",       "_ZN6CTimer22m_snTimeInMillisecondsE" },
+        { "CPlaceable::SetPosn(float,float,float)", "_ZN10CPlaceable7SetPosnEfff" },
+        { "CTouchInterface::IsTouchDown(int)",    "_ZN15CTouchInterface11IsTouchDownEi" },
+        { "OS_ScreenGetWidth()",                  "_Z17OS_ScreenGetWidthv" },
+        { "OS_ScreenGetHeight()",                 "_Z18OS_ScreenGetHeightv" }
+    };
+
+    constexpr std::size_t jumlahSimbol = sizeof(daftarSimbol) / sizeof(daftarSimbol[0]);
+    std::size_t jumlahAda = 0;
+
+    std::fprintf(f, "=== CEK SIMBOL LIBGTASA.SO ===\n");
+    std::fprintf(f, "Sumber: %s\n", pakaiDefault ? "RTLD_DEFAULT (fallback)" : "libGTASA.so (RTLD_NOLOAD)");
+    if (pakaiDefault && errHandle != nullptr)
+    {
+        std::fprintf(f, "Catatan dlopen: %s\n", errHandle);
+    }
+    std::fprintf(f, "\n");
+
+    for (std::size_t i = 0; i < jumlahSimbol; ++i)
+    {
+        void* addr = dlsym(handle, daftarSimbol[i].simbol);
+        if (addr != nullptr)
+        {
+            ++jumlahAda;
+            std::fprintf(f, "[ADA]       %s -> 0x%llx\n",
+                daftarSimbol[i].nama,
+                static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(addr)));
+        }
+        else
+        {
+            std::fprintf(f, "[TIDAK ADA] %s (%s)\n", daftarSimbol[i].nama, daftarSimbol[i].simbol);
+        }
+    }
+
+    std::fprintf(f, "\nTotal ketemu: %zu dari %zu\n", jumlahAda, jumlahSimbol);
+    std::fprintf(f, "Catatan: TIDAK ADA bisa berarti simbol disembunyikan atau beda tipe parameter.\n");
+    std::fclose(f);
+}
+
+// --- 6. Titik mulai saat game dibuka ---
 extern "C" void OnModLoad()
 {
     if (aml == nullptr) return;
@@ -177,17 +247,15 @@ extern "C" void OnModLoad()
 
     std::string pathIni = folderConfig + "JutsuPack.ini";
     std::string pathLog = folderConfig + "JutsuPack_status.txt";
+    std::string pathCek = folderConfig + "JutsuPack_cek_gtasa.txt";
 
     muatConfig(pathIni);
     tulisLogStatus(pathLog);
+    cekSimbolGTASA(pathCek);
 
     __android_log_print(
         ANDROID_LOG_INFO,
         "JutsuPack",
-        "JutsuPack v0.1 dimuat! Umum=%d Shunshin=%d Shinra=%d Katon=%d",
-        gUmum.aktif ? 1 : 0,
-        gShunshin.aktif ? 1 : 0,
-        gShinra.aktif ? 1 : 0,
-        gKaton.aktif ? 1 : 0
+        "JutsuPack v0.1 + cek simbol selesai dijalankan!"
     );
 }
