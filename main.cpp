@@ -698,7 +698,6 @@ static void Hook_CGameProcess()
 // =======================================================
 // 7. TITIK MULAI SAAT GAME DIBUKA
 // =======================================================
-extern "C" void OnModLoad()
 template <typename TMemFn>
 static bool ambilSlotVirtual(TMemFn fn, std::size_t* outSlot)
 {
@@ -770,6 +769,7 @@ static void cekSemuaSlotAML()
     gBisaDisplayDPI      = cekSatuSlot("GetDisplayDPI",      total, &AmlCls::GetDisplayDPI);
     gBisaForeground      = cekSatuSlot("IsAppInForeground",  total, &AmlCls::IsAppInForeground);
 }
+extern "C" void OnModLoad()
 
 {
     if (aml == nullptr) return;
