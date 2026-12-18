@@ -11,6 +11,18 @@
 #include <string>
 #include <strings.h>
 #include <time.h>
+#include <cstring>
+#include <type_traits>
+
+static bool gBisaShowToast       = false;
+static bool gBisaGetJNIEnv       = false;
+static bool gBisaDoVibro         = false;
+static bool gBisaPushUI          = false;
+static bool gBisaDisplaySize     = false;
+static bool gBisaCurrentActivity = false;
+static bool gBisaDisplayDPI      = false;
+static bool gBisaForeground      = false;
+
 
 MYMOD(net.higokumaruu.jutsupack, Jutsu Pack, 0.2, Higokumaruu)
 NEEDGAME(com.rockstargames.gtasa)
@@ -334,7 +346,8 @@ static void tulisLogStatus(const std::string& pathLog)
 static void buatTombolDiUI(void* /*data*/)
 {
     LepasTaskGuard lepas;
-    if (aml == nullptr || gTombolDibuat.load()) return;
+        if (aml == nullptr || gTombolDibuat.load() || !gBisaGetJNIEnv || !gBisaCurrentActivity) return;
+
 
     JNIEnv* env = aml->GetJNIEnvironment();
     if (env == nullptr)
@@ -356,8 +369,10 @@ static void buatTombolDiUI(void* /*data*/)
 
     // Ambil ukuran layar & DPI agar ukuran tombol proporsional di semua HP
     int wLayar = 0, hLayar = 0;
-    aml->GetDisplaySize(&wLayar, &hLayar);
-    int dpi = aml->GetDisplayDPI();
+        if (gBisaDisplaySize) aml->GetDisplaySize(&wLayar, &hLayar);
+    
+        int dpi = gBisaDisplayDPI ? aml->GetDisplayDPI() : 0;
+    
     float skala = (dpi > 0) ? (static_cast<float>(dpi) / 160.0f) : 2.5f;
     int tinggiLandscape = (wLayar > 0 && hLayar > 0) ? ((wLayar < hLayar) ? wLayar : hLayar) : 1080;
 
@@ -552,7 +567,8 @@ static void buatTombolDiUI(void* /*data*/)
             "BERHASIL membuat %d tombol! Layar=%dx%d DPI=%d UkuranPx=%d AtasPx=%d KananPx=%d",
             jumlahTombolAktif, wLayar, hLayar, dpi, ukuranPx, marginAtasPx, marginKananPx);
         tulisLogTombol(buf);
-        aml->ShowToast(false, "Jutsu Pack v0.2: %d tombol aktif!", jumlahTombolAktif);
+                if (gBisaShowToast) aml->ShowToast(false, "Jutsu Pack v0.2: %d tombol aktif!", jumlahTombolAktif);
+
     }
     else
     {
@@ -597,8 +613,10 @@ static void pollTombolDiUI(void* /*data*/)
                 gCooldownSampai[i] = sekarang + static_cast<double>(cooldownJutsu[i]);
                 ++gJumlahKetuk[i];
 
-                aml->DoVibro(25);
-                aml->ShowToast(false, "%s! (Tes Tombol #%d - CD %.1fs)",
+                                if (gBisaDoVibro) aml->DoVibro(25);
+                
+                                if (gBisaShowToast) aml->ShowToast(false, "%s! (Tes Tombol #%d - CD %.1fs)",
+
                     gNamaJutsu[i], gJumlahKetuk[i], cooldownJutsu[i]);
 
                 char buf[140];
@@ -646,7 +664,8 @@ static void Hook_CGameProcess()
         tulisLogTombol("CGame::Process() berjalan! Siap memasang tombol...");
     }
 
-    if (!gUmum.aktif || aml == nullptr || !aml->IsAppInForeground()) return;
+        if (!gUmum.aktif || aml == nullptr || !gBisaPushUI) return;
+
 
     double sekarang = waktuSekarangDetik();
 
@@ -680,6 +699,78 @@ static void Hook_CGameProcess()
 // 7. TITIK MULAI SAAT GAME DIBUKA
 // =======================================================
 extern "C" void OnModLoad()
+template <typename TMemFn>
+static bool ambilSlotVirtual(TMemFn fn, std::size_t* outSlot)
+{
+    struct PmfABI { std::uintptr_t ptr; std::ptrdiff_t adj; };
+    if (sizeof(TMemFn) != sizeof(PmfABI)) return false;
+    PmfABI pmf{};
+    std::memcpy(&pmf, &fn, sizeof(pmf));
+    if ((pmf.ptr & 1u) == 0) return false;
+    if (outSlot != nullptr) *outSlot = static_cast<std::size_t>((pmf.ptr - 1u) / sizeof(void*));
+    return true;
+}
+
+static std::size_t hitungSlotVtableAML()
+{
+    if (aml == nullptr) return 0;
+    std::uintptr_t* vtable = *reinterpret_cast<std::uintptr_t**>(aml);
+    if (vtable == nullptr || vtable[0] == 0) return 0;
+
+    Dl_info baseInfo{};
+    if (dladdr(reinterpret_cast<void*>(vtable[0]), &baseInfo) == 0 || baseInfo.dli_fbase == nullptr)
+        return 0;
+
+    std::uintptr_t baseAddr = reinterpret_cast<std::uintptr_t>(baseInfo.dli_fbase);
+    std::uintptr_t vtableAddr = reinterpret_cast<std::uintptr_t>(vtable);
+    bool cekBatasAtas = (vtable[0] >= baseAddr && vtable[0] < vtableAddr);
+
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < 250; ++i)
+    {
+        std::uintptr_t fnPtr = vtable[i];
+        if (fnPtr < 0x10000u || (fnPtr >> 48) != 0 || (fnPtr & 3u) != 0) break;
+        if (cekBatasAtas && (fnPtr < baseAddr || fnPtr >= vtableAddr)) break;
+
+        Dl_info info{};
+        if (dladdr(reinterpret_cast<void*>(fnPtr), &info) == 0 || info.dli_fbase != baseInfo.dli_fbase)
+            break;
+        ++count;
+    }
+    return count;
+}
+
+template <typename TMemFn>
+static bool cekSatuSlot(const char* nama, std::size_t totalSlot, TMemFn fn)
+{
+    std::size_t slot = 0;
+    bool ada = ambilSlotVirtual(fn, &slot);
+    bool aman = (ada && slot < totalSlot);
+    char buf[120];
+    std::snprintf(buf, sizeof(buf), "VTABLE %-18s slot=%zu -> %s",
+        nama, slot, aman ? "AMAN" : "TIDAK ADA DI AML 1.4");
+    tulisLogTombol(buf);
+    return aman;
+}
+
+static void cekSemuaSlotAML()
+{
+    using AmlCls = std::remove_pointer<decltype(aml)>::type;
+    std::size_t total = hitungSlotVtableAML();
+    char head[100];
+    std::snprintf(head, sizeof(head), "Jumlah slot vtable libAML.so terdeteksi: %zu", total);
+    tulisLogTombol(head);
+
+    gBisaShowToast       = cekSatuSlot("ShowToast",          total, &AmlCls::ShowToast);
+    gBisaGetJNIEnv       = cekSatuSlot("GetJNIEnvironment",  total, &AmlCls::GetJNIEnvironment);
+    gBisaDoVibro         = cekSatuSlot("DoVibro(int)",       total, static_cast<void (AmlCls::*)(int)>(&AmlCls::DoVibro));
+    gBisaPushUI          = cekSatuSlot("PushToJavaUIThread", total, &AmlCls::PushToJavaUIThread);
+    gBisaDisplaySize     = cekSatuSlot("GetDisplaySize",     total, &AmlCls::GetDisplaySize);
+    gBisaCurrentActivity = cekSatuSlot("GetCurrentActivity", total, &AmlCls::GetCurrentActivity);
+    gBisaDisplayDPI      = cekSatuSlot("GetDisplayDPI",      total, &AmlCls::GetDisplayDPI);
+    gBisaForeground      = cekSatuSlot("IsAppInForeground",  total, &AmlCls::IsAppInForeground);
+}
+
 {
     if (aml == nullptr) return;
 
@@ -696,6 +787,8 @@ extern "C" void OnModLoad()
     tulisLogTombol("=== LOG TOMBOL JUTSU PACK v0.2 ===", true);
     muatConfig(pathIni);
     tulisLogStatus(pathStatus);
+        cekSemuaSlotAML();
+    
 
     if (!gUmum.aktif)
     {
