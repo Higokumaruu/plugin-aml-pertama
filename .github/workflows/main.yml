@@ -31,6 +31,10 @@ jobs:
           echo "Header ditemukan di: $AML_MOD_DIR"
           cp -r "$AML_MOD_DIR" ./mod
           ls -la ./mod
+          echo "=== METHOD IAML.H ==="
+          grep -n "virtual " ./mod/iaml.h || true
+          echo "=== CEK JNI/JAVA ==="
+          grep -nE "JNI|Java|Activity|GetEnv|VM" ./mod/iaml.h ./mod/localref.h || true
 
       - name: Compile plugin (.so)
         run: |
