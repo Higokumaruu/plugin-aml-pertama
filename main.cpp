@@ -701,9 +701,7 @@ static void muatSimbolJurus(void* handle)
 
     (void)cariSimbolPilih(handle, "AddExplosion(probe)", sExp, 2);
     (void)cariSimbolPilih(handle, "gFireManager(probe)", sFireMan, 1);
-    (void)cariSimbolPilih(handle, "StartFireEnt(probe)", sFireEnt, 1);
-    (void)cariSimbolPilih(handle, "StartFireVec(probe)", sFireVec, 1);
-    (void)cariSimbolPilih(handle, "ApplyTurnForce(prb)", sTurnF, 1);
+    
 }
 
 static bool munculkanAsapShunshin(const CVector& pos)
