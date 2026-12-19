@@ -561,7 +561,52 @@ static void buatTombolDiUI(void* /*data*/)
         gActivityRef = env->NewGlobalRef(act);
         gContainerRef = env->NewGlobalRef(ll);
         gTombolDibuat.store(true);
+        // Aktifkan multi-touch (split) pada wadah tombol & semua ViewGroup induknya
+        jclass clsVG = env->FindClass("android/view/ViewGroup");
+        jclass clsVP = (!cekErrorJNI(env, "FindClass VG") && clsVG)
+            ? env->FindClass("android/view/ViewParent") : nullptr;
+        if (clsVP && !cekErrorJNI(env, "FindClass VP"))
+        {
+            jmethodID midSplit = env->GetMethodID(clsVG, "setMotionEventSplittingEnabled", "(Z)V");
+            if (cekErrorJNI(env, "GetMethodID setSplit")) midSplit = nullptr;
+            jmethodID midGetSplit = env->GetMethodID(clsVG, "isMotionEventSplittingEnabled", "()Z");
+            if (cekErrorJNI(env, "GetMethodID isSplit")) midGetSplit = nullptr;
+            jmethodID midGetParent = env->GetMethodID(clsVP, "getParent", "()Landroid/view/ViewParent;");
+            if (cekErrorJNI(env, "GetMethodID getParent")) midGetParent = nullptr;
 
+            if (midSplit && midGetParent)
+            {
+                jobject cur = env->NewLocalRef(ll);
+                int lvl = 0;
+                while (cur != nullptr && lvl < 12)
+                {
+                    if (env->IsInstanceOf(cur, clsVG) == JNI_TRUE)
+                    {
+                        int sebelum = -1;
+                        if (midGetSplit != nullptr)
+                        {
+                            jboolean s = env->CallBooleanMethod(cur, midGetSplit);
+                            if (!cekErrorJNI(env, "isSplit")) sebelum = (s == JNI_TRUE) ? 1 : 0;
+                        }
+                        env->CallVoidMethod(cur, midSplit, JNI_TRUE);
+                        cekErrorJNI(env, "setSplit");
+
+                        char logSp[96];
+                        std::snprintf(logSp, sizeof(logSp), "MULTITOUCH lvl=%d splitSebelum=%d -> 1", lvl, sebelum);
+                        tulisLogTombol(logSp);
+                    }
+                    jobject next = env->CallObjectMethod(cur, midGetParent);
+                    if (cekErrorJNI(env, "getParent")) next = nullptr;
+                    env->DeleteLocalRef(cur);
+                    cur = next;
+                    ++lvl;
+                }
+                if (cur != nullptr) env->DeleteLocalRef(cur);
+            }
+        }
+        if (clsVG) env->DeleteLocalRef(clsVG);
+        if (clsVP) env->DeleteLocalRef(clsVP);
+        
         char buf[180];
         std::snprintf(buf, sizeof(buf),
             "BERHASIL membuat %d tombol! Layar=%dx%d DPI=%d UkuranPx=%d AtasPx=%d KananPx=%d",
@@ -835,13 +880,38 @@ static void pollTombolDiUI(void* /*data*/)
         jobject btn = gBtnRef[i];
         if (btn == nullptr) continue;
 
-        jboolean tertekan = env->CallBooleanMethod(btn, gMidIsChecked);
+                static jmethodID sMidIsPressed = nullptr;
+        static bool sSudahCariPressed = false;
+        if (!sSudahCariPressed)
+        {
+            sSudahCariPressed = true;
+            jclass clsBtnTmp = env->GetObjectClass(btn);
+            if (!cekErrorJNI(env, "GetObjectClass btn") && clsBtnTmp != nullptr)
+            {
+                sMidIsPressed = env->GetMethodID(clsBtnTmp, "isPressed", "()Z");
+                if (cekErrorJNI(env, "get isPressed")) sMidIsPressed = nullptr;
+                env->DeleteLocalRef(clsBtnTmp);
+            }
+        }
+
+        jboolean dicek = env->CallBooleanMethod(btn, gMidIsChecked);
         if (cekErrorJNI(env, "isChecked")) continue;
 
-        if (tertekan == JNI_TRUE)
+        jboolean ditekan = JNI_FALSE;
+        if (sMidIsPressed != nullptr)
         {
-            env->CallVoidMethod(btn, gMidSetChecked, JNI_FALSE);
-            cekErrorJNI(env, "setChecked(false)");
+            ditekan = env->CallBooleanMethod(btn, sMidIsPressed);
+            if (cekErrorJNI(env, "isPressed")) ditekan = JNI_FALSE;
+        }
+
+        if (dicek == JNI_TRUE || ditekan == JNI_TRUE)
+        {
+            if (dicek == JNI_TRUE)
+            {
+                env->CallVoidMethod(btn, gMidSetChecked, JNI_FALSE);
+                cekErrorJNI(env, "setChecked(false)");
+            }
+            
 
             if (sekarang >= gCooldownSampai[i])
             {
@@ -931,7 +1001,7 @@ static void Hook_CGameProcess()
     else
     {
         // Cek ketukan tombol & update cooldown tiap 0.08 detik (ringan di CPU)
-        if (sekarang - gWaktuPollTerakhir >= 0.08 && !gTaskSedangJalan.exchange(true))
+        if (sekarang - gWaktuPollTerakhir >= 0.03 && !gTaskSedangJalan.exchange(true))
         {
             gWaktuPollTerakhir = sekarang;
             if (!aml->PushToJavaUIThread(pollTombolDiUI, nullptr))
