@@ -654,6 +654,7 @@ using FnGenerateDamageEvent = void (*)(void*, void*, int, int, int, int);
 
 using FnAddExplosion      = bool (*)(void*, void*, int, CVector, std::uint32_t, std::uint8_t, float, std::uint8_t);
 using FnGetBoundCentre    = void (*)(void*, CVector*);
+using FnApplyTurnForce    = void (*)(void*, CVector, CVector);
 
 static std::atomic<bool> gMintaShunshin(false);
 static std::atomic<bool> gMintaShinra(false);
@@ -668,6 +669,11 @@ static float   gKatonJarakAntar   = 3.5f;
 static int     gKatonLangkah      = 0;
 static int     gKatonTotal        = 0;
 static double  gKatonWaktuBerikut = 0.0;
+static int     gShinraSisaGelombang = 0;
+static CVector gShinraPusat         = { 0.0f, 0.0f, 0.0f };
+static float   gShinraRadiusAktif   = 10.0f;
+static float   gShinraKekuatanAktif = 15.0f;
+static double  gShinraWaktuBerikut  = 0.0;
 
 
 static FnFindPlayerPed       gFnFindPlayerPed       = nullptr;
@@ -685,6 +691,8 @@ static FnApplyMoveForce      gFnApplyMoveForce      = nullptr;
 static FnGenerateDamageEvent gFnGenerateDamageEvent = nullptr;
 static FnAddExplosion      gFnAddExplosion      = nullptr;
 static FnGetBoundCentre    gFnGetBoundCentre    = nullptr;
+static FnApplyTurnForce    gFnApplyTurnForce    = nullptr;
+static std::uintptr_t      gZtvTrain            = 0;
 
 static std::uintptr_t cariSimbolGTASA(void* handle, const char* nama)
 {
@@ -768,7 +776,10 @@ static void muatSimbolJurus(void* handle)
     };
     gFnGetBoundCentre = reinterpret_cast<FnGetBoundCentre>(cariSimbolPilih(handle, "GetBoundCentre", sBoundC, 2));
     (void)cariSimbolPilih(handle, "gFireManager(probe)", sFireMan, 1);
-
+    gFnApplyTurnForce = reinterpret_cast<FnApplyTurnForce>(cariSimbolPilih(handle, "ApplyTurnForce", sTurnF, 1));
+    const char* sZtvTrain[] = { "_ZTV6CTrain" };
+    gZtvTrain = cariSimbolPilih(handle, "ZTV_CTrain", sZtvTrain, 1);
+    
     
 }
 
@@ -920,6 +931,64 @@ static bool munculkanAsapGelombang(const CVector& pos)
     return false;
 }
 
+static bool apakahKereta(void* ent)
+{
+    if (ent == nullptr) return false;
+    std::uintptr_t vptr = *reinterpret_cast<std::uintptr_t*>(ent);
+    if (gZtvTrain != 0 && vptr > gZtvTrain && vptr <= gZtvTrain + 0x40)
+        return true;
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void*>(vptr), &info) != 0 && info.dli_sname != nullptr)
+    {
+        if (std::strcmp(info.dli_sname, "_ZTV6CTrain") == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool hitungArahRadial(void* ent, const CVector& pusat, float radiusBatas, float fallbackSudut,
+                             float* outAx, float* outAy, float* outJarak, CVector* outPos)
+{
+    float ax = std::cos(fallbackSudut);
+    float ay = std::sin(fallbackSudut);
+    float jarak = radiusBatas * 0.5f;
+    bool dapat = false;
+
+    if (gFnGetBoundCentre != nullptr)
+    {
+        CVector pe = { pusat.x, pusat.y, pusat.z };
+        gFnGetBoundCentre(ent, &pe);
+        float dx = pe.x - pusat.x;
+        float dy = pe.y - pusat.y;
+        float len = std::sqrt(dx * dx + dy * dy);
+        if (len <= radiusBatas + 6.0f)
+        {
+            if (outPos != nullptr) *outPos = pe;
+            if (len > 0.05f)
+            {
+                ax = dx / len;
+                ay = dy / len;
+                jarak = len;
+                dapat = true;
+            }
+            else if (gFnFindPlayerHeading != nullptr)
+            {
+                // Berimpit dengan CJ -> dorong lurus ke depan arah hadap CJ
+                float arah = gFnFindPlayerHeading(0);
+                ax = -std::sin(arah);
+                ay = std::cos(arah);
+                jarak = 0.2f;
+                dapat = true;
+            }
+        }
+    }
+
+    if (outAx != nullptr) *outAx = ax;
+    if (outAy != nullptr) *outAy = ay;
+    if (outJarak != nullptr) *outJarak = jarak;
+    return dapat;
+}
+
 static void jalankanShinra()
 {
     if (!gShinra.aktif) return;
@@ -934,128 +1003,206 @@ static void jalankanShinra()
     void* vehPlayer = (gFnFindPlayerVehicle != nullptr) ? gFnFindPlayerVehicle(0, false) : nullptr;
 
     CVector posAwal = gFnFindPlayerCoors(0);
-    float radius = batasiFloat(gShinra.radius, 2.0f, 30.0f);
-    float kekuatan = batasiFloat(gShinra.kekuatan, 1.0f, 80.0f);
+    float radius = batasiFloat(gShinra.radius, 2.0f, 80.0f);
+    float kekuatan = batasiFloat(gShinra.kekuatan, 1.0f, 150.0f);
 
-    // Efek gelombang asap melingkar 360 derajat di sekitar CJ
+    // Efek gelombang asap melingkar (tambah cincin luar jika radius besar)
     int fxOk = 0;
-    const int jumlahTitikFx = 8;
+    int totalTitikFx = 0;
     constexpr float kPi = 3.14159265f;
-    for (int s = 0; s < jumlahTitikFx; ++s)
+    auto spawnCincin = [&](float rCincin, int jumlahTitik)
     {
-        float sudut = (2.0f * kPi * static_cast<float>(s)) / static_cast<float>(jumlahTitikFx);
-        float tx = posAwal.x + std::cos(sudut) * 2.5f;
-        float ty = posAwal.y + std::sin(sudut) * 2.5f;
-        CVector pFx = { tx, ty, hitungZTanah(tx, ty, posAwal.z) + 0.35f };
-        if (munculkanAsapGelombang(pFx)) ++fxOk;
+        for (int s = 0; s < jumlahTitik; ++s)
+        {
+            float sudut = (2.0f * kPi * static_cast<float>(s)) / static_cast<float>(jumlahTitik);
+            float tx = posAwal.x + std::cos(sudut) * rCincin;
+            float ty = posAwal.y + std::sin(sudut) * rCincin;
+            CVector pFx = { tx, ty, hitungZTanah(tx, ty, posAwal.z) + 0.35f };
+            if (munculkanAsapGelombang(pFx)) ++fxOk;
+            ++totalTitikFx;
+        }
+    };
+    spawnCincin(batasiFloat(radius * 0.25f, 2.2f, 4.0f), 8);
+    if (radius >= 18.0f)
+    {
+        spawnCincin(batasiFloat(radius * 0.45f, 6.0f, 12.0f), 8);
     }
 
     int kenaPed = 0;
     int kenaVeh = 0;
-    int modeArah = 0; // 1 = arah radial akurat dari GetBoundCentre, 0 = sebar melingkar fallback
+    int skipTrain = 0;
+    int kenaObj = 0;
+    int modeArah = 0;
 
     if (gFnFindObjectsInRange != nullptr)
     {
-        // 1) Khusus NPC (bPeds=true) -> dorong + damage
-        void* daftarPed[24] = {};
+        // 1) NPC (bPeds=true) -> angkat tipis + WEAPON_EXPLOSION + dorong
+        void* daftarPed[64] = {};
         short jumlahPed = 0;
-        gFnFindObjectsInRange(&posAwal, radius, false, &jumlahPed, 24, daftarPed, false, false, true, false, false);
-        if (jumlahPed > 24) jumlahPed = 24;
+        gFnFindObjectsInRange(&posAwal, radius, false, &jumlahPed, 64, daftarPed, false, false, true, false, false);
+        if (jumlahPed > 64) jumlahPed = 64;
 
         for (int i = 0; i < static_cast<int>(jumlahPed); ++i)
         {
             void* ent = daftarPed[i];
             if (ent == nullptr || ent == cj) continue;
 
-            float ax = 0.0f, ay = 0.0f;
-            bool dapatArah = false;
-            if (gFnGetBoundCentre != nullptr)
-            {
-                CVector pe = { posAwal.x, posAwal.y, posAwal.z };
-                gFnGetBoundCentre(ent, &pe);
-                ax = pe.x - posAwal.x;
-                ay = pe.y - posAwal.y;
-                float len = std::sqrt(ax * ax + ay * ay);
-                if (len > 0.01f && len <= radius + 5.0f)
-                {
-                    ax /= len;
-                    ay /= len;
-                    dapatArah = true;
-                    modeArah = 1;
-                }
-            }
-            if (!dapatArah)
-            {
-                float sudut = (2.0f * kPi * static_cast<float>(i)) /
-                    static_cast<float>(jumlahPed > 0 ? jumlahPed : 1);
-                ax = std::cos(sudut);
-                ay = std::sin(sudut);
-            }
+            float ax = 0.0f, ay = 0.0f, jarak = 0.0f;
+            CVector pe = { posAwal.x, posAwal.y, posAwal.z };
+            float sudutFb = (2.0f * kPi * static_cast<float>(i)) /
+                static_cast<float>(jumlahPed > 0 ? jumlahPed : 1);
+            bool dapatArah = hitungArahRadial(ent, posAwal, radius, sudutFb, &ax, &ay, &jarak, &pe);
+            if (dapatArah) modeArah = 1;
 
+            float skalaJarak = batasiFloat(1.15f - (jarak / radius) * 0.45f, 0.65f, 1.15f);
+
+            // Angkat tipis sebelum ApplyMoveForce agar ground-stick ped terlepas
+            if (dapatArah && gFnTeleport != nullptr)
+            {
+                CVector angkat = { pe.x, pe.y, pe.z + 0.45f };
+                gFnTeleport(ent, angkat, 0);
+            }
             if (gFnGenerateDamageEvent != nullptr)
             {
-                gFnGenerateDamageEvent(ent, cj, 54, 55, 3, 0);
+                // WEAPON_EXPLOSION (51), damage 55, torso (3) -> picu reaksi terpental
+                gFnGenerateDamageEvent(ent, cj, 51, 55, 3, 0);
             }
             if (gFnApplyMoveForce != nullptr)
             {
-                CVector gaya = { ax * kekuatan, ay * kekuatan, kekuatan * 0.65f };
+                float fPed = kekuatan * 1.15f * skalaJarak;
+                CVector gaya = { ax * fPed, ay * fPed, fPed * 0.78f };
                 gFnApplyMoveForce(ent, gaya);
             }
             ++kenaPed;
         }
 
-        // 2) Khusus kendaraan (bVehicles=true) -> dorong saja (TANPA GenerateDamageEvent)
-        void* daftarVeh[16] = {};
+        // 2) Kendaraan (bVehicles=true) -> dorong kuat + torsi putar, KECUALI kereta (CTrain)
+        void* daftarVeh[48] = {};
         short jumlahVeh = 0;
-        gFnFindObjectsInRange(&posAwal, radius, false, &jumlahVeh, 16, daftarVeh, false, true, false, false, false);
-        if (jumlahVeh > 16) jumlahVeh = 16;
+        gFnFindObjectsInRange(&posAwal, radius, false, &jumlahVeh, 48, daftarVeh, false, true, false, false, false);
+        if (jumlahVeh > 48) jumlahVeh = 48;
 
         for (int i = 0; i < static_cast<int>(jumlahVeh); ++i)
         {
             void* ent = daftarVeh[i];
             if (ent == nullptr || ent == vehPlayer) continue;
+            if (apakahKereta(ent))
+            {
+                ++skipTrain;
+                continue;
+            }
 
-            float ax = 0.0f, ay = 0.0f;
-            bool dapatArah = false;
-            if (gFnGetBoundCentre != nullptr)
-            {
-                CVector pe = { posAwal.x, posAwal.y, posAwal.z };
-                gFnGetBoundCentre(ent, &pe);
-                ax = pe.x - posAwal.x;
-                ay = pe.y - posAwal.y;
-                float len = std::sqrt(ax * ax + ay * ay);
-                if (len > 0.01f && len <= radius + 5.0f)
-                {
-                    ax /= len;
-                    ay /= len;
-                    dapatArah = true;
-                    modeArah = 1;
-                }
-            }
-            if (!dapatArah)
-            {
-                float sudut = (2.0f * kPi * static_cast<float>(i)) /
-                    static_cast<float>(jumlahVeh > 0 ? jumlahVeh : 1);
-                ax = std::cos(sudut);
-                ay = std::sin(sudut);
-            }
+            float ax = 0.0f, ay = 0.0f, jarak = 0.0f;
+            float sudutFb = (2.0f * kPi * static_cast<float>(i)) /
+                static_cast<float>(jumlahVeh > 0 ? jumlahVeh : 1);
+            if (hitungArahRadial(ent, posAwal, radius, sudutFb, &ax, &ay, &jarak, nullptr))
+                modeArah = 1;
+
+            float skalaJarak = batasiFloat(1.15f - (jarak / radius) * 0.45f, 0.65f, 1.15f);
 
             if (gFnApplyMoveForce != nullptr)
             {
-                float kVeh = kekuatan * 20.0f;
-                CVector gaya = { ax * kVeh, ay * kVeh, kekuatan * 8.0f };
+                float kVeh = kekuatan * 42.0f * skalaJarak;
+                CVector gaya = { ax * kVeh, ay * kVeh, kekuatan * 22.0f * skalaJarak };
                 gFnApplyMoveForce(ent, gaya);
+
+                if (gFnApplyTurnForce != nullptr)
+                {
+                    CVector torsi = { ax * (kVeh * 0.25f), ay * (kVeh * 0.25f), 0.0f };
+                    CVector titik = { 0.0f, 0.0f, 0.65f };
+                    gFnApplyTurnForce(ent, torsi, titik);
+                }
             }
             ++kenaVeh;
         }
+
+        // 3) Objek dinamis (bObjects=true: kotak, tong, kerucut, properti pecah, dll.)
+        void* daftarObj[64] = {};
+        short jumlahObj = 0;
+        gFnFindObjectsInRange(&posAwal, radius, false, &jumlahObj, 64, daftarObj, false, false, false, true, false);
+        if (jumlahObj > 64) jumlahObj = 64;
+
+        for (int i = 0; i < static_cast<int>(jumlahObj); ++i)
+        {
+            void* ent = daftarObj[i];
+            if (ent == nullptr) continue;
+
+            float ax = 0.0f, ay = 0.0f, jarak = 0.0f;
+            float sudutFb = (2.0f * kPi * static_cast<float>(i)) /
+                static_cast<float>(jumlahObj > 0 ? jumlahObj : 1);
+            if (hitungArahRadial(ent, posAwal, radius, sudutFb, &ax, &ay, &jarak, nullptr))
+                modeArah = 1;
+
+            float skalaJarak = batasiFloat(1.15f - (jarak / radius) * 0.45f, 0.65f, 1.15f);
+
+            if (gFnApplyMoveForce != nullptr)
+            {
+                float kObj = kekuatan * 5.5f * skalaJarak;
+                CVector gaya = { ax * kObj, ay * kObj, kekuatan * 2.8f * skalaJarak };
+                gFnApplyMoveForce(ent, gaya);
+
+                if (gFnApplyTurnForce != nullptr)
+                {
+                    CVector torsi = { ax * (kObj * 0.30f), ay * (kObj * 0.30f), 0.0f };
+                    CVector titik = { 0.0f, 0.0f, 0.4f };
+                    gFnApplyTurnForce(ent, torsi, titik);
+                }
+            }
+            ++kenaObj;
+        }
     }
 
-    char logBuf[160];
+    // 1 gelombang dorongan susulan tipis khusus NPC (tanpa double damage)
+    gShinraPusat = posAwal;
+    gShinraRadiusAktif = radius;
+    gShinraKekuatanAktif = kekuatan;
+    gShinraSisaGelombang = 1;
+    gShinraWaktuBerikut = waktuSekarangDetik() + 0.04;
+
+    char logBuf[180];
     std::snprintf(logBuf, sizeof(logBuf),
-        "SHINRA OK: r=%.1f f=%.1f ped=%d veh=%d fx=%d/%d radial=%d",
-        radius, kekuatan, kenaPed, kenaVeh, fxOk, jumlahTitikFx, modeArah);
+        "SHINRA OK: r=%.1f f=%.1f ped=%d veh=%d(skipTr=%d) obj=%d fx=%d/%d radial=%d",
+        radius, kekuatan, kenaPed, kenaVeh, skipTrain, kenaObj, fxOk, totalTitikFx, modeArah);
     tulisLogTombol(logBuf);
 }
+
+static void prosesGelombangShinra(double sekarang)
+{
+    if (gShinraSisaGelombang <= 0) return;
+    if (sekarang < gShinraWaktuBerikut) return;
+    if (!gFnFindPlayerPed || !gFnFindObjectsInRange || !gFnApplyMoveForce)
+    {
+        gShinraSisaGelombang = 0;
+        return;
+    }
+
+    void* cj = gFnFindPlayerPed(0);
+    constexpr float kPi = 3.14159265f;
+    void* daftarPed[64] = {};
+    short jumlahPed = 0;
+    gFnFindObjectsInRange(&gShinraPusat, gShinraRadiusAktif, false, &jumlahPed, 64, daftarPed, false, false, true, false, false);
+    if (jumlahPed > 64) jumlahPed = 64;
+
+    for (int i = 0; i < static_cast<int>(jumlahPed); ++i)
+    {
+        void* ent = daftarPed[i];
+        if (ent == nullptr || ent == cj) continue;
+
+        float ax = 0.0f, ay = 0.0f, jarak = 0.0f;
+        float sudutFb = (2.0f * kPi * static_cast<float>(i)) /
+            static_cast<float>(jumlahPed > 0 ? jumlahPed : 1);
+        hitungArahRadial(ent, gShinraPusat, gShinraRadiusAktif, sudutFb, &ax, &ay, &jarak, nullptr);
+
+        float skalaJarak = batasiFloat(1.1f - (jarak / gShinraRadiusAktif) * 0.45f, 0.55f, 1.1f);
+        float fSusulan = gShinraKekuatanAktif * 0.85f * skalaJarak;
+        CVector gaya = { ax * fSusulan, ay * fSusulan, fSusulan * 0.55f };
+        gFnApplyMoveForce(ent, gaya);
+    }
+
+    --gShinraSisaGelombang;
+    gShinraWaktuBerikut = sekarang + 0.04;
+}
+
 
 static void mulaiKaton(double sekarang)
 {
@@ -1261,7 +1408,8 @@ static void Hook_CGameProcess()
         mulaiKaton(sekarang);
     }
     prosesRantaiKaton(sekarang);
-
+    prosesGelombangShinra(sekarang);
+    
 
     if (!gTombolDibuat.load())
     {
