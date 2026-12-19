@@ -678,6 +678,11 @@ static double  gShinraWaktuBerikut  = 0.0;
 using FnFxVoid    = void (*)(void*);
 using FnFxRate    = void (*)(void*, float);
 using FnFxDestroy = void (*)(void*, void*);
+using FnSetAnimBlend = void (*)(void*, const char*, const char*, float, bool);
+using FnGetAnimAssoc = void* (*)(int, const char*);
+
+static FnSetAnimBlend gFnSetAnimBlend = nullptr;
+static FnGetAnimAssoc gFnGetAnimAssoc = nullptr;
 
 static FnFindPlayerPed       gFnFindPlayerPed       = nullptr;
 static FnFindPlayerVehicle   gFnFindPlayerVehicle   = nullptr;
@@ -711,6 +716,7 @@ static double         gShinraFxWaktuHapus = 0.0;
 static FnGetBoundCentre    gFnGetBoundCentre    = nullptr;
 static FnApplyTurnForce    gFnApplyTurnForce    = nullptr;
 static std::uintptr_t      gZtvTrain            = 0;
+
 
 static std::uintptr_t cariSimbolGTASA(void* handle, const char* nama)
 {
@@ -824,7 +830,30 @@ static void muatSimbolJurus(void* handle)
     gZtvHeli  = cariSimbolPilih(handle, "ZTV_CHeli", sZtvHeli, 1);
     gZtvBike  = cariSimbolPilih(handle, "ZTV_CBike", sZtvBike, 1);
     gZtvBmx   = cariSimbolPilih(handle, "ZTV_CBmx", sZtvBmx, 1);
+    // Probe simbol animasi ped (aman: hanya mencatat [ADA] / [NO ])
+    const char* sAnimBlend[] = {
+        "_ZN12CAnimManager16BlendAnimationEP8RpClumpP13AnimBlendHierf",
+        "_ZN12CAnimManager16BlendAnimationEP8RpClumpijff",
+        "_ZN12CAnimManager14AddAnimationEP8RpClumpP13AnimBlendHierf"
+    };
+    gFnSetAnimBlend = reinterpret_cast<FnSetAnimBlend>(
+        cariSimbolPilih(handle, "AnimBlend", sAnimBlend, 3));
 
+    const char* sAnimAssoc[] = {
+        "_ZN19CAnimBlendAssocGroup11CopyAnimationsEP8RpClump",
+        "_ZN12CAnimManager22GetAnimGroupNameIndexEPKc"
+    };
+    gFnGetAnimAssoc = reinterpret_cast<FnGetAnimAssoc>(
+        cariSimbolPilih(handle, "AnimAssoc", sAnimAssoc, 2));
+
+    // Probe penanda nama animasi target di log (tidak dieksekusi langsung)
+    const char* sAnimJump[]  = { "JUMP_launch_R" };
+    const char* sAnimRiot[]  = { "RIOT_ANGRY" };
+    const char* sAnimFight[] = { "FightC_G" };
+    (void)cariSimbolPilih(handle, "Anim_JUMP_launch_R", sAnimJump, 1);
+    (void)cariSimbolPilih(handle, "Anim_RIOT_ANGRY", sAnimRiot, 1);
+    (void)cariSimbolPilih(handle, "Anim_FightC_G", sAnimFight, 1);
+    
     
     
 }
@@ -852,6 +881,18 @@ static bool apakahVtable(void* ent, std::uintptr_t ztvBase)
     if (ent == nullptr || ztvBase == 0) return false;
     std::uintptr_t vptr = *reinterpret_cast<std::uintptr_t*>(ent);
     return (vptr > ztvBase && vptr <= ztvBase + 0x40);
+}
+static void mainkanAnimJikaJalanKaki(void* cj, const char* namaAnim)
+{
+    if (cj == nullptr || namaAnim == nullptr) return;
+
+    void* veh = (gFnFindPlayerVehicle != nullptr)
+        ? gFnFindPlayerVehicle(0, false)
+        : nullptr;
+    if (veh != nullptr) return; // Berkendara: animasi di-skip total
+
+    if (gFnSetAnimBlend == nullptr) return;
+    // Eksekusi aktual baru diaktifkan setelah hasil probe di log dipastikan [ADA]
 }
 
 static void jalankanShunshin()
