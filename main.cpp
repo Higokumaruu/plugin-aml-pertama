@@ -779,6 +779,37 @@ static void muatSimbolJurus(void* handle)
     gFnApplyTurnForce = reinterpret_cast<FnApplyTurnForce>(cariSimbolPilih(handle, "ApplyTurnForce", sTurnF, 1));
     const char* sZtvTrain[] = { "_ZTV6CTrain" };
     gZtvTrain = cariSimbolPilih(handle, "ZTV_CTrain", sZtvTrain, 1);
+        // Probe kontrol FX cepat-hilang, teleport, & tipe kendaraan
+        const char* sFxPlayOnly[] = { "_ZN10FxSystem_c4PlayEv" };
+
+    const char* sFxStop[]    = { "_ZN10FxSystem_c4StopEv" };
+    const char* sFxKill[]    = { "_ZN10FxSystem_c4KillEv" };
+    const char* sFxRate[]    = { "_ZN10FxSystem_c11SetRateMultEf" };
+    const char* sFxDestroy[] = { "_ZN11FxManager_c15DestroyFxSystemEP10FxSystem_c" };
+
+    (void)cariSimbolPilih(handle, "FxPlay(probe)", sFxPlayOnly, 1);
+
+    
+    (void)cariSimbolPilih(handle, "FxStop(probe)", sFxStop, 1);
+    (void)cariSimbolPilih(handle, "FxKill(probe)", sFxKill, 1);
+    (void)cariSimbolPilih(handle, "FxRate(probe)", sFxRate, 1);
+    (void)cariSimbolPilih(handle, "FxDestroy(probe)", sFxDestroy, 1);
+
+    const char* sTpEnt[]     = { "_ZN7CEntity8TeleportE7CVectorh" };
+    const char* sTpVeh[]     = { "_ZN8CVehicle8TeleportE7CVectorh" };
+    (void)cariSimbolPilih(handle, "TpEntity(probe)", sTpEnt, 1);
+    (void)cariSimbolPilih(handle, "TpVehicle(probe)", sTpVeh, 1);
+
+    const char* sZtvBoat[]   = { "_ZTV5CBoat" };
+    const char* sZtvPlane[]  = { "_ZTV6CPlane" };
+    const char* sZtvHeli[]   = { "_ZTV5CHeli" };
+    const char* sZtvBike[]   = { "_ZTV5CBike" };
+    const char* sZtvBmx[]    = { "_ZTV4CBmx" };
+    (void)cariSimbolPilih(handle, "ZTV_CBoat", sZtvBoat, 1);
+    (void)cariSimbolPilih(handle, "ZTV_CPlane", sZtvPlane, 1);
+    (void)cariSimbolPilih(handle, "ZTV_CHeli", sZtvHeli, 1);
+    (void)cariSimbolPilih(handle, "ZTV_CBike", sZtvBike, 1);
+    (void)cariSimbolPilih(handle, "ZTV_CBmx", sZtvBmx, 1);
     
     
 }
