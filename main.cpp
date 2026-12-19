@@ -1108,7 +1108,7 @@ static void jalankanShinra()
     CVector posAwal = gFnFindPlayerCoors(0);
     float radius = batasiFloat(gShinra.radius, 2.0f, 80.0f);
     float kekuatan = batasiFloat(gShinra.kekuatan, 1.0f, 150.0f);
-
+/*
     // Efek gelombang asap melingkar (tambah cincin luar jika radius besar)
     int fxOk = 0;
     int totalTitikFx = 0;
@@ -1130,7 +1130,7 @@ static void jalankanShinra()
     {
         spawnCincin(batasiFloat(radius * 0.45f, 6.0f, 12.0f), 8);
     }
-
+*/
     int kenaPed = 0;
     int kenaVeh = 0;
     int skipTrain = 0;
