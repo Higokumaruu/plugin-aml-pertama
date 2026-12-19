@@ -675,6 +675,9 @@ static float   gShinraRadiusAktif   = 10.0f;
 static float   gShinraKekuatanAktif = 15.0f;
 static double  gShinraWaktuBerikut  = 0.0;
 
+using FnFxVoid    = void (*)(void*);
+using FnFxRate    = void (*)(void*, float);
+using FnFxDestroy = void (*)(void*, void*);
 
 static FnFindPlayerPed       gFnFindPlayerPed       = nullptr;
 static FnFindPlayerVehicle   gFnFindPlayerVehicle   = nullptr;
@@ -690,6 +693,21 @@ static FnFindObjectsInRange  gFnFindObjectsInRange  = nullptr;
 static FnApplyMoveForce      gFnApplyMoveForce      = nullptr;
 static FnGenerateDamageEvent gFnGenerateDamageEvent = nullptr;
 static FnAddExplosion      gFnAddExplosion      = nullptr;
+static FnFxVoid       gFnFxPlay          = nullptr;
+static FnFxVoid       gFnFxStop          = nullptr;
+static FnFxVoid       gFnFxKill          = nullptr;
+static FnFxRate       gFnFxRate          = nullptr;
+static FnFxDestroy    gFnFxDestroy       = nullptr;
+static FnTeleport     gFnTeleportEntity  = nullptr;
+static std::uintptr_t gZtvBoat           = 0;
+static std::uintptr_t gZtvPlane          = 0;
+static std::uintptr_t gZtvHeli           = 0;
+static std::uintptr_t gZtvBike           = 0;
+static std::uintptr_t gZtvBmx            = 0;
+static void*          gShinraFxAktif[24]  = {};
+static int            gShinraFxJumlah     = 0;
+static double         gShinraFxWaktuHapus = 0.0;
+
 static FnGetBoundCentre    gFnGetBoundCentre    = nullptr;
 static FnApplyTurnForce    gFnApplyTurnForce    = nullptr;
 static std::uintptr_t      gZtvTrain            = 0;
@@ -787,29 +805,26 @@ static void muatSimbolJurus(void* handle)
     const char* sFxRate[]    = { "_ZN10FxSystem_c11SetRateMultEf" };
     const char* sFxDestroy[] = { "_ZN11FxManager_c15DestroyFxSystemEP10FxSystem_c" };
 
-    (void)cariSimbolPilih(handle, "FxPlay(probe)", sFxPlayOnly, 1);
+        gFnFxPlay    = reinterpret_cast<FnFxVoid>(cariSimbolPilih(handle, "FxPlay", sFxPlayOnly, 1));
+    gFnFxStop    = reinterpret_cast<FnFxVoid>(cariSimbolPilih(handle, "FxStop", sFxStop, 1));
+    gFnFxKill    = reinterpret_cast<FnFxVoid>(cariSimbolPilih(handle, "FxKill", sFxKill, 1));
+    gFnFxRate    = reinterpret_cast<FnFxRate>(cariSimbolPilih(handle, "FxRate", sFxRate, 1));
+    gFnFxDestroy = reinterpret_cast<FnFxDestroy>(cariSimbolPilih(handle, "FxDestroy", sFxDestroy, 1));
 
-    
-    (void)cariSimbolPilih(handle, "FxStop(probe)", sFxStop, 1);
-    (void)cariSimbolPilih(handle, "FxKill(probe)", sFxKill, 1);
-    (void)cariSimbolPilih(handle, "FxRate(probe)", sFxRate, 1);
-    (void)cariSimbolPilih(handle, "FxDestroy(probe)", sFxDestroy, 1);
+    const char* sTpEnt[] = { "_ZN7CEntity8TeleportE7CVectorh" };
+    gFnTeleportEntity = reinterpret_cast<FnTeleport>(cariSimbolPilih(handle, "TpEntity", sTpEnt, 1));
 
-    const char* sTpEnt[]     = { "_ZN7CEntity8TeleportE7CVectorh" };
-    
-    (void)cariSimbolPilih(handle, "TpEntity(probe)", sTpEnt, 1);
-    
+    const char* sZtvBoat[]  = { "_ZTV5CBoat" };
+    const char* sZtvPlane[] = { "_ZTV6CPlane" };
+    const char* sZtvHeli[]  = { "_ZTV5CHeli" };
+    const char* sZtvBike[]  = { "_ZTV5CBike" };
+    const char* sZtvBmx[]   = { "_ZTV4CBmx" };
+    gZtvBoat  = cariSimbolPilih(handle, "ZTV_CBoat", sZtvBoat, 1);
+    gZtvPlane = cariSimbolPilih(handle, "ZTV_CPlane", sZtvPlane, 1);
+    gZtvHeli  = cariSimbolPilih(handle, "ZTV_CHeli", sZtvHeli, 1);
+    gZtvBike  = cariSimbolPilih(handle, "ZTV_CBike", sZtvBike, 1);
+    gZtvBmx   = cariSimbolPilih(handle, "ZTV_CBmx", sZtvBmx, 1);
 
-    const char* sZtvBoat[]   = { "_ZTV5CBoat" };
-    const char* sZtvPlane[]  = { "_ZTV6CPlane" };
-    const char* sZtvHeli[]   = { "_ZTV5CHeli" };
-    const char* sZtvBike[]   = { "_ZTV5CBike" };
-    const char* sZtvBmx[]    = { "_ZTV4CBmx" };
-    (void)cariSimbolPilih(handle, "ZTV_CBoat", sZtvBoat, 1);
-    (void)cariSimbolPilih(handle, "ZTV_CPlane", sZtvPlane, 1);
-    (void)cariSimbolPilih(handle, "ZTV_CHeli", sZtvHeli, 1);
-    (void)cariSimbolPilih(handle, "ZTV_CBike", sZtvBike, 1);
-    (void)cariSimbolPilih(handle, "ZTV_CBmx", sZtvBmx, 1);
     
     
 }
@@ -830,103 +845,79 @@ static bool munculkanAsapShunshin(const CVector& pos)
     return false;
 }
 
+static bool apakahVtable(void* ent, std::uintptr_t ztvBase)
+{
+    if (ent == nullptr || ztvBase == 0) return false;
+    std::uintptr_t vptr = *reinterpret_cast<std::uintptr_t*>(ent);
+    return (vptr > ztvBase && vptr <= ztvBase + 0x40);
+}
+
 static void jalankanShunshin()
 {
     if (!gShunshin.aktif) return;
     if (!gFnFindPlayerPed || !gFnFindPlayerCoors || !gFnFindPlayerHeading || !gFnTeleport)
     {
         tulisLogTombol("SHUNSHIN GAGAL: simbol dasar belum lengkap.");
-        if (gBisaShowToast && aml != nullptr)
-            aml->ShowToast(false, "Shunshin: simbol belum siap (cek log)");
         return;
     }
 
     void* cj = gFnFindPlayerPed(0);
     if (cj == nullptr) return;
 
-    // Hanya aktif saat idle / jalan kaki
-    if (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(0, false) != nullptr)
-    {
-        tulisLogTombol("SHUNSHIN batal: CJ sedang di kendaraan.");
-        if (gBisaShowToast && aml != nullptr)
-            aml->ShowToast(false, "Shunshin hanya saat jalan kaki!");
-        return;
-    }
-
+    void* veh = (gFnFindPlayerVehicle != nullptr) ? gFnFindPlayerVehicle(0, false) : nullptr;
     CVector posAwal = gFnFindPlayerCoors(0);
     float arah = gFnFindPlayerHeading(0);
     float dx = -std::sin(arah);
     float dy = std::cos(arah);
+    float jarak = batasiFloat(gShunshin.jarak, 2.0f, 80.0f);
 
-    CVector posAkhir = {
-        posAwal.x + dx * gShunshin.jarak,
-        posAwal.y + dy * gShunshin.jarak,
-        posAwal.z + 0.25f
-    };
+    float tx = posAwal.x + dx * jarak;
+    float ty = posAwal.y + dy * jarak;
 
-    bool adaTanah = false;
-    void* entTanah = nullptr;
-    if (gFnFindGroundZ3D != nullptr)
+    if (veh != nullptr)
     {
-        float gz = gFnFindGroundZ3D(posAkhir.x, posAkhir.y, posAwal.z + 2.5f, &adaTanah, &entTanah);
-        if (adaTanah && std::fabs(gz - posAwal.z) <= 15.0f)
-            posAkhir.z = gz + 1.0f;
-    }
-    if (!adaTanah && gFnFindGroundZ2D != nullptr)
-    {
-        float gz2 = gFnFindGroundZ2D(posAkhir.x, posAkhir.y);
-        if (std::fabs(gz2 - posAwal.z) <= 10.0f)
-            posAkhir.z = gz2 + 1.0f;
-    }
-
-    bool asapAwal = munculkanAsapShunshin(posAwal);
-    gFnTeleport(cj, posAkhir, 0);
-    bool asapAkhir = munculkanAsapShunshin(posAkhir);
-
-    if (!gSudahLogFxShunshin)
-    {
-        gSudahLogFxShunshin = true;
-        char logFx[100];
-        std::snprintf(logFx, sizeof(logFx), "SHUNSHIN FX asap: awal=%d akhir=%d",
-            asapAwal ? 1 : 0, asapAkhir ? 1 : 0);
-        tulisLogTombol(logFx);
-    }
-
-    int kenaPed = 0;
-    if (gFnFindObjectsInRange != nullptr)
-    {
-        void* daftar[16] = {};
-        short jumlah = 0;
-        gFnFindObjectsInRange(&posAkhir, 3.5f, false, &jumlah, 16, daftar, false, false, true, false, false);
-        if (jumlah > 16) jumlah = 16;
-
-        for (int i = 0; i < static_cast<int>(jumlah); ++i)
+        if (apakahKereta(veh))
         {
-            void* ent = daftar[i];
-            if (ent == nullptr || ent == cj) continue;
-
-            if (gFnGenerateDamageEvent != nullptr)
-            {
-                // WEAPON_FALL (54), damage 45, torso (3)
-                gFnGenerateDamageEvent(ent, cj, 54, 45, 3, 0);
-            }
-            if (gFnApplyMoveForce != nullptr)
-            {
-                CVector gaya = { dx * 14.0f, dy * 14.0f, 14.0f };
-                gFnApplyMoveForce(ent, gaya);
-            }
-            ++kenaPed;
+            tulisLogTombol("SHUNSHIN skip: kereta (CTrain) tidak diteleport.");
+            return;
         }
+        if (apakahVtable(veh, gZtvPlane))
+        {
+            tulisLogTombol("SHUNSHIN skip: pesawat (CPlane) agar tidak stall.");
+            return;
+        }
+        if (gFnTeleportEntity == nullptr)
+        {
+            tulisLogTombol("SHUNSHIN GAGAL: TpEntity belum dimuat.");
+            return;
+        }
+
+        bool isBoat = apakahVtable(veh, gZtvBoat);
+        bool isHeli = apakahVtable(veh, gZtvHeli);
+        float tz = (isBoat || isHeli) ? (posAwal.z + 0.15f) : (hitungZTanah(tx, ty, posAwal.z) + 0.9f);
+        CVector posAkhir = { tx, ty, tz };
+        gFnTeleportEntity(veh, posAkhir, 0);
+
+        char logBuf[160];
+        std::snprintf(logBuf, sizeof(logBuf),
+            "SHUNSHIN VEH OK: (%.1f,%.1f,%.1f) -> (%.1f,%.1f,%.1f) boat=%d heli=%d",
+            posAwal.x, posAwal.y, posAwal.z, posAkhir.x, posAkhir.y, posAkhir.z, isBoat ? 1 : 0, isHeli ? 1 : 0);
+        tulisLogTombol(logBuf);
+        return;
     }
 
-    char logBuf[140];
+    // Jalan kaki (kabut dimatikan sementara)
+    float tz = hitungZTanah(tx, ty, posAwal.z) + 0.35f;
+    CVector posAkhir = { tx, ty, tz };
+    gFnTeleport(cj, posAkhir, 0);
+
+    char logBuf[160];
     std::snprintf(logBuf, sizeof(logBuf),
-        "SHUNSHIN OK: (%.1f,%.1f,%.1f) -> (%.1f,%.1f,%.1f) kena=%d",
-        posAwal.x, posAwal.y, posAwal.z, posAkhir.x, posAkhir.y, posAkhir.z, kenaPed);
+        "SHUNSHIN OK: (%.1f,%.1f,%.1f) -> (%.1f,%.1f,%.1f)",
+        posAwal.x, posAwal.y, posAwal.z, posAkhir.x, posAkhir.y, posAkhir.z);
     tulisLogTombol(logBuf);
+}
 
-     
-    }
 static float hitungZTanah(float x, float y, float zRef)
 {
     bool adaTanah = false;
@@ -948,18 +939,54 @@ static float hitungZTanah(float x, float y, float zRef)
 
 static bool munculkanAsapGelombang(const CVector& pos)
 {
-    if (gPtrFxMan == nullptr || gFnCreateFxSystem == nullptr || gFnPlayAndKill == nullptr)
+    if (gPtrFxMan == nullptr || gFnCreateFxSystem == nullptr)
         return false;
     CVector p = pos;
-    void* fx = gFnCreateFxSystem(gPtrFxMan, "prt_smokeII_3_expand", &p, nullptr, 1);
+    void* fx = gFnCreateFxSystem(gPtrFxMan, "cement", &p, nullptr, 1);
+    if (fx == nullptr)
+        fx = gFnCreateFxSystem(gPtrFxMan, "wallbust", &p, nullptr, 1);
     if (fx == nullptr)
         fx = gFnCreateFxSystem(gPtrFxMan, "riot_smoke", &p, nullptr, 1);
-    if (fx != nullptr)
+    if (fx == nullptr)
+        fx = gFnCreateFxSystem(gPtrFxMan, "prt_smokeII_3_expand", &p, nullptr, 1);
+    if (fx == nullptr)
+        return false;
+
+    if (gFnFxRate != nullptr) gFnFxRate(fx, 2.2f);
+    if (gFnFxPlay != nullptr)
+    {
+        gFnFxPlay(fx);
+        if (gShinraFxJumlah < 24)
+        {
+            gShinraFxAktif[gShinraFxJumlah++] = fx;
+            gShinraFxWaktuHapus = waktuSekarangDetik() + 0.45;
+        }
+        return true;
+    }
+    if (gFnPlayAndKill != nullptr)
     {
         gFnPlayAndKill(fx);
         return true;
     }
     return false;
+}
+
+static void prosesHapusAsapShinra(double sekarang)
+{
+    if (gShinraFxJumlah <= 0) return;
+    if (sekarang < gShinraFxWaktuHapus) return;
+    for (int i = 0; i < gShinraFxJumlah; ++i)
+    {
+        void* fx = gShinraFxAktif[i];
+        if (fx != nullptr)
+        {
+            if (gFnFxStop != nullptr) gFnFxStop(fx);
+            if (gFnFxKill != nullptr) gFnFxKill(fx);
+            if (gFnFxDestroy != nullptr && gPtrFxMan != nullptr) gFnFxDestroy(gPtrFxMan, fx);
+            gShinraFxAktif[i] = nullptr;
+        }
+    }
+    gShinraFxJumlah = 0;
 }
 
 static bool apakahKereta(void* ent)
@@ -1440,6 +1467,7 @@ static void Hook_CGameProcess()
     }
     prosesRantaiKaton(sekarang);
     prosesGelombangShinra(sekarang);
+        prosesHapusAsapShinra(sekarang);
     
 
     if (!gTombolDibuat.load())
