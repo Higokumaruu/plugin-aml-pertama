@@ -796,9 +796,9 @@ static void muatSimbolJurus(void* handle)
     (void)cariSimbolPilih(handle, "FxDestroy(probe)", sFxDestroy, 1);
 
     const char* sTpEnt[]     = { "_ZN7CEntity8TeleportE7CVectorh" };
-    const char* sTpVeh[]     = { "_ZN8CVehicle8TeleportE7CVectorh" };
+    
     (void)cariSimbolPilih(handle, "TpEntity(probe)", sTpEnt, 1);
-    (void)cariSimbolPilih(handle, "TpVehicle(probe)", sTpVeh, 1);
+    
 
     const char* sZtvBoat[]   = { "_ZTV5CBoat" };
     const char* sZtvPlane[]  = { "_ZTV6CPlane" };
