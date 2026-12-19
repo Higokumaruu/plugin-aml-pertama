@@ -830,6 +830,7 @@ static void muatSimbolJurus(void* handle)
     gZtvHeli  = cariSimbolPilih(handle, "ZTV_CHeli", sZtvHeli, 1);
     gZtvBike  = cariSimbolPilih(handle, "ZTV_CBike", sZtvBike, 1);
     gZtvBmx   = cariSimbolPilih(handle, "ZTV_CBmx", sZtvBmx, 1);
+    /*
     // Probe simbol animasi ped (aman: hanya mencatat [ADA] / [NO ])
     const char* sAnimBlend[] = {
         "_ZN12CAnimManager16BlendAnimationEP8RpClumpP13AnimBlendHierf",
@@ -853,6 +854,7 @@ static void muatSimbolJurus(void* handle)
     (void)cariSimbolPilih(handle, "Anim_JUMP_launch_R", sAnimJump, 1);
     (void)cariSimbolPilih(handle, "Anim_RIOT_ANGRY", sAnimRiot, 1);
     (void)cariSimbolPilih(handle, "Anim_FightC_G", sAnimFight, 1);
+    */
     
     
     
