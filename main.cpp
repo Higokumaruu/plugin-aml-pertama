@@ -844,6 +844,8 @@ static bool munculkanAsapShunshin(const CVector& pos)
     }
     return false;
 }
+static bool apakahKereta(void* ent);
+static float hitungZTanah(float x, float y, float zRef);
 
 static bool apakahVtable(void* ent, std::uintptr_t ztvBase)
 {
