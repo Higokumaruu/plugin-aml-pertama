@@ -919,17 +919,17 @@ static int scanSimbolAnimCallback(struct dl_phdr_info* info, size_t, void*)
         const char* nama = reinterpret_cast<const char*>(strPtr);
         if (std::memchr(nama, '\0', maxCek) == nullptr) continue;
 
-        if (std::strstr(nama, "AnimManager") != nullptr ||
-            std::strstr(nama, "BlendAnimation") != nullptr ||
-            std::strstr(nama, "AddAnimation") != nullptr ||
-            std::strstr(nama, "RpAnimBlend") != nullptr ||
-            std::strstr(nama, "AnimBlendAssocGroup") != nullptr ||
-            std::strstr(nama, "GetAnimation") != nullptr)
+        if (std::strstr(nama, "Touch") != nullptr ||
+            std::strstr(nama, "touch") != nullptr ||
+            std::strstr(nama, "AND_") != nullptr ||
+            std::strstr(nama, "NVEvent") != nullptr ||
+            std::strstr(nama, "OS_Pointer") != nullptr ||
+            std::strstr(nama, "PointerEvent") != nullptr)
         {
             if (dicetak < 120)
             {
                 char buf[320];
-                std::snprintf(buf, sizeof(buf), "ANIM_SYM [t=%u] %s",
+                std::snprintf(buf, sizeof(buf), "TOUCH_SYM [t=%u] %s",
                               static_cast<unsigned>(sym.st_info & 0x0Fu), nama);
                 tulisLogTombol(buf);
                 ++dicetak;
