@@ -703,6 +703,29 @@ static FnRpAnimClumpIsInit   gFnRpAnimClumpIsInit   = nullptr;
 static FnRpAnimClumpGetAssoc gFnRpAnimClumpGetAssoc = nullptr;
 static FnAddAnimBlockRef     gFnAddAnimBlockRef     = nullptr;
 static bool                  gSudahProbeAnim        = false;
+struct JutsuVec2 { float x; float y; };
+
+using FnRpAnimRemoveAssoc    = void      (*)(void*, unsigned int);
+using FnRpAnimSetBlendDeltas = void      (*)(void*, unsigned int, float);
+using FnTouchIsDown          = bool      (*)(int);
+using FnTouchGetPos          = JutsuVec2 (*)(int);
+using FnOSPointerNum         = int       (*)();
+
+static FnRpAnimRemoveAssoc    gFnRpAnimRemoveAssoc    = nullptr;
+static FnRpAnimSetBlendDeltas gFnRpAnimSetBlendDeltas = nullptr;
+static FnTouchIsDown          gFnTouchIsDown          = nullptr;
+static FnTouchGetPos          gFnTouchGetPos          = nullptr;
+static FnOSPointerNum         gFnOSPointerNum         = nullptr;
+
+static bool        gAnimJutsuAktif   = false;
+static bool        gAnimSudahFade    = false;
+static double      gAnimWaktuFade    = 0.0;
+static double      gAnimWaktuHapus   = 0.0;
+static const char* gAnimAktifNama    = nullptr;
+
+static bool        gTouchWasDown[5]  = {};
+static int         gTouchLogCount    = 0;
+static bool        gTouchInitLogged  = false;
 
 
 static FnFindPlayerPed       gFnFindPlayerPed       = nullptr;
@@ -919,12 +942,14 @@ static int scanSimbolAnimCallback(struct dl_phdr_info* info, size_t, void*)
         const char* nama = reinterpret_cast<const char*>(strPtr);
         if (std::memchr(nama, '\0', maxCek) == nullptr) continue;
 
-        if (std::strstr(nama, "Touch") != nullptr ||
-            std::strstr(nama, "touch") != nullptr ||
-            std::strstr(nama, "AND_") != nullptr ||
-            std::strstr(nama, "NVEvent") != nullptr ||
+                if (std::strstr(nama, "TouchEvent") != nullptr ||
+            std::strstr(nama, "AND_Touch") != nullptr ||
+            std::strstr(nama, "TouchInterface") != nullptr ||
             std::strstr(nama, "OS_Pointer") != nullptr ||
-            std::strstr(nama, "PointerEvent") != nullptr)
+            std::strstr(nama, "NVEvent") != nullptr ||
+            std::strstr(nama, "ProcessTouch") != nullptr ||
+            std::strstr(nama, "HandleTouch") != nullptr)
+
         {
             if (dicetak < 120)
             {
@@ -1082,6 +1107,17 @@ static void muatSimbolJurus(void* handle)
 
                 
     
+    const char* sAnimRemove[]   = { "_Z34RpAnimBlendClumpRemoveAssociationsP7RpClumpj" };
+    const char* sAnimSetDelta[] = { "_Z30RpAnimBlendClumpSetBlendDeltasP7RpClumpjf" };
+    const char* sTouchDown[]    = { "_ZN15CTouchInterface11IsTouchDownEi" };
+    const char* sTouchPos[]     = { "_ZN15CTouchInterface16GetTouchPositionEi" };
+    const char* sOSPtrNum[]     = { "_Z19OS_PointerGetNumberv" };
+
+    gFnRpAnimRemoveAssoc    = reinterpret_cast<FnRpAnimRemoveAssoc>(cariSimbolPilih(handle, "AnimRemoveAssoc", sAnimRemove, 1));
+    gFnRpAnimSetBlendDeltas = reinterpret_cast<FnRpAnimSetBlendDeltas>(cariSimbolPilih(handle, "AnimSetDelta", sAnimSetDelta, 1));
+    gFnTouchIsDown          = reinterpret_cast<FnTouchIsDown>(cariSimbolPilih(handle, "TouchIsDown", sTouchDown, 1));
+    gFnTouchGetPos          = reinterpret_cast<FnTouchGetPos>(cariSimbolPilih(handle, "TouchGetPos", sTouchPos, 1));
+    gFnOSPointerNum         = reinterpret_cast<FnOSPointerNum>(cariSimbolPilih(handle, "OSPointerNum", sOSPtrNum, 1));
     
     
 }
@@ -1127,23 +1163,15 @@ static bool bacaMemAman(std::uintptr_t addr, void* outBuf, std::size_t len)
     return ok;
 }
 
- static void mainkanAnimJikaJalanKaki(void* cj, const char* namaBlok, const char* namaAnim)
+static void* ambilClumpCJAman(void* cj, bool catatLog)
 {
-    if (cj == nullptr || namaBlok == nullptr || namaAnim == nullptr) return;
-    if (gFnGetAnimBlock == nullptr || gFnGetAnimFromBlock == nullptr || gFnBlendAnimHier == nullptr)
-        return;
+    if (cj == nullptr) return nullptr;
 
-    void* veh = (gFnFindPlayerVehicle != nullptr)
-        ? gFnFindPlayerVehicle(0, false)
-        : nullptr;
-    if (veh != nullptr) return; // Berkendara: animasi di-skip total
-
-    // 1. Ambil RpClump* CJ dari offset +0x20 (terkonfirmasi hdr=02 00, init=1)
     std::uintptr_t clumpAddr = 0;
     if (!bacaMemAman(reinterpret_cast<std::uintptr_t>(cj) + 0x20, &clumpAddr, sizeof(clumpAddr)))
     {
-        tulisLogTombol("ANIM_SKIP: gagal baca cj+0x20");
-        return;
+        if (catatLog) tulisLogTombol("ANIM_SKIP: gagal baca cj+0x20");
+        return nullptr;
     }
 
     unsigned char hdr[4] = {};
@@ -1152,18 +1180,33 @@ static bool bacaMemAman(std::uintptr_t addr, void* outBuf, std::size_t len)
         !bacaMemAman(clumpAddr, hdr, sizeof(hdr)) ||
         hdr[0] != 2 || hdr[1] != 0)
     {
-        tulisLogTombol("ANIM_SKIP: pointer cj+0x20 bukan RpClump valid");
-        return;
+        if (catatLog) tulisLogTombol("ANIM_SKIP: pointer cj+0x20 bukan RpClump valid");
+        return nullptr;
     }
 
     void* clump = reinterpret_cast<void*>(clumpAddr);
     if (gFnRpAnimClumpIsInit != nullptr && gFnRpAnimClumpIsInit(clump) == 0)
     {
-        tulisLogTombol("ANIM_SKIP: RpClump belum terinisialisasi");
-        return;
+        if (catatLog) tulisLogTombol("ANIM_SKIP: RpClump belum terinisialisasi");
+        return nullptr;
     }
+    return clump;
+}
 
-    // 2. Pastikan blok .ifp sudah ter-load di memori (byte +0x10 != 0)
+static void mainkanAnimJikaJalanKaki(void* cj, const char* namaBlok, const char* namaAnim)
+{
+    if (cj == nullptr || namaBlok == nullptr || namaAnim == nullptr) return;
+    if (gFnGetAnimBlock == nullptr || gFnGetAnimFromBlock == nullptr || gFnBlendAnimHier == nullptr)
+        return;
+
+    void* veh = (gFnFindPlayerVehicle != nullptr)
+        ? gFnFindPlayerVehicle(0, false)
+        : nullptr;
+    if (veh != nullptr) return;
+
+    void* clump = ambilClumpCJAman(cj, true);
+    if (clump == nullptr) return;
+
     void* blk = gFnGetAnimBlock(namaBlok);
     if (blk == nullptr)
     {
@@ -1182,7 +1225,6 @@ static bool bacaMemAman(std::uintptr_t addr, void* outBuf, std::size_t len)
         return;
     }
 
-    // 3. Ambil CAnimBlendHierarchy*
     void* hier = gFnGetAnimFromBlock(namaAnim, blk);
     if (hier == nullptr)
     {
@@ -1192,20 +1234,13 @@ static bool bacaMemAman(std::uintptr_t addr, void* outBuf, std::size_t len)
         return;
     }
 
-    // Catat byte hier+0x10 sebelum & sesudah UncompressAnimation (1 kali saja)
-    if (!gSudahProbeAnim)
+    // Bersihkan animasi partial lama jika masih aktif agar tidak menumpuk
+    if (gAnimJutsuAktif && gFnRpAnimRemoveAssoc != nullptr)
     {
-        unsigned char rawSebelum[16] = {};
-        if (bacaMemAman(reinterpret_cast<std::uintptr_t>(hier) + 0x10, rawSebelum, sizeof(rawSebelum)))
-        {
-            char hex[64] = {};
-            std::size_t pos = 0;
-            for (int i = 0; i < 16 && pos < sizeof(hex) - 4; ++i)
-                pos += static_cast<std::size_t>(std::snprintf(hex + pos, sizeof(hex) - pos, "%02X ", rawSebelum[i]));
-            char buf[160];
-            std::snprintf(buf, sizeof(buf), "ANIM_HIER_SBL %s/%s +10: %s", namaBlok, namaAnim, hex);
-            tulisLogTombol(buf);
-        }
+        gFnRpAnimRemoveAssoc(clump, 0x10u);
+        gAnimJutsuAktif = false;
+        gAnimSudahFade  = false;
+        gAnimAktifNama  = nullptr;
     }
 
     if (gFnUncompressAnim != nullptr)
@@ -1213,23 +1248,6 @@ static bool bacaMemAman(std::uintptr_t addr, void* outBuf, std::size_t len)
         gFnUncompressAnim(hier);
     }
 
-    if (!gSudahProbeAnim)
-    {
-        gSudahProbeAnim = true;
-        unsigned char rawSesudah[16] = {};
-        if (bacaMemAman(reinterpret_cast<std::uintptr_t>(hier) + 0x10, rawSesudah, sizeof(rawSesudah)))
-        {
-            char hex[64] = {};
-            std::size_t pos = 0;
-            for (int i = 0; i < 16 && pos < sizeof(hex) - 4; ++i)
-                pos += static_cast<std::size_t>(std::snprintf(hex + pos, sizeof(hex) - pos, "%02X ", rawSesudah[i]));
-            char buf[160];
-            std::snprintf(buf, sizeof(buf), "ANIM_HIER_SSD %s/%s +10: %s", namaBlok, namaAnim, hex);
-            tulisLogTombol(buf);
-        }
-    }
-
-        // 4. Catat durasi asli dari hier+0x18 (float)
     float durasi = 0.0f;
     unsigned char rawDur[4] = {};
     if (bacaMemAman(reinterpret_cast<std::uintptr_t>(hier) + 0x18, rawDur, 4))
@@ -1237,24 +1255,121 @@ static bool bacaMemAman(std::uintptr_t addr, void* outBuf, std::size_t len)
         std::memcpy(&durasi, rawDur, 4);
     }
 
-    // 5. Putar animasi (0x10 = PARTIAL agar tidak langsung tertimpa idle, delta cepat)
     constexpr int kFlagsAnim = 0x10;
     constexpr float kBlendDelta = 12.0f;
     void* assoc = gFnBlendAnimHier(clump, hier, kFlagsAnim, kBlendDelta);
 
-    void* cekAssoc = (gFnRpAnimClumpGetAssoc != nullptr)
-        ? gFnRpAnimClumpGetAssoc(clump, namaAnim)
-        : nullptr;
+    if (assoc != nullptr)
+    {
+        double skrg = waktuSekarangDetik();
+        double durTahan = (durasi >= 0.25f && durasi <= 1.20f) ? static_cast<double>(durasi) : 0.60;
+        gAnimJutsuAktif = true;
+        gAnimSudahFade  = false;
+        gAnimAktifNama  = namaAnim;
+        gAnimWaktuFade  = skrg + durTahan;
+        gAnimWaktuHapus = gAnimWaktuFade + 0.18;
+    }
 
-    char buf[220];
+    char buf[192];
     std::snprintf(buf, sizeof(buf),
-                  "ANIM_PLAY %s/%s dur=%.2fs assoc=0x%llX cek=0x%llX flags=0x%X delta=%.1f",
+                  "ANIM_PLAY %s/%s dur=%.2fs assoc=0x%llX flags=0x%X",
                   namaBlok, namaAnim, durasi,
                   static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(assoc)),
-                  static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(cekAssoc)),
-                  kFlagsAnim, kBlendDelta);
+                  kFlagsAnim);
     tulisLogTombol(buf);
+}
 
+static void prosesStopAnimJutsu(double sekarang)
+{
+    if (!gAnimJutsuAktif) return;
+    if (!gAnimSudahFade && sekarang < gAnimWaktuFade) return;
+
+    void* cj = (gFnFindPlayerPed != nullptr) ? gFnFindPlayerPed(0) : nullptr;
+    void* clump = ambilClumpCJAman(cj, false);
+    if (clump == nullptr)
+    {
+        gAnimJutsuAktif = false;
+        gAnimSudahFade  = false;
+        gAnimAktifNama  = nullptr;
+        return;
+    }
+
+    void* cekAssoc = (gFnRpAnimClumpGetAssoc != nullptr && gAnimAktifNama != nullptr)
+        ? gFnRpAnimClumpGetAssoc(clump, gAnimAktifNama)
+        : nullptr;
+
+    if (cekAssoc == nullptr)
+    {
+        gAnimJutsuAktif = false;
+        gAnimSudahFade  = false;
+        gAnimAktifNama  = nullptr;
+        tulisLogTombol("ANIM_STOP: sudah selesai/batal sendiri");
+        return;
+    }
+
+    if (!gAnimSudahFade)
+    {
+        gAnimSudahFade = true;
+        if (gFnRpAnimSetBlendDeltas != nullptr)
+        {
+            gFnRpAnimSetBlendDeltas(clump, 0x10u, -8.0f);
+            tulisLogTombol("ANIM_STOP: mulai fade-out (0x10, -8.0)");
+            return;
+        }
+        gAnimWaktuHapus = sekarang;
+    }
+
+    if (sekarang >= gAnimWaktuHapus)
+    {
+        if (gFnRpAnimRemoveAssoc != nullptr)
+        {
+            gFnRpAnimRemoveAssoc(clump, 0x10u);
+        }
+        void* cekAkhir = (gFnRpAnimClumpGetAssoc != nullptr && gAnimAktifNama != nullptr)
+            ? gFnRpAnimClumpGetAssoc(clump, gAnimAktifNama)
+            : nullptr;
+
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "ANIM_STOP: removed 0x10 (cek=0x%llX)",
+                      static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(cekAkhir)));
+        tulisLogTombol(buf);
+
+        gAnimJutsuAktif = false;
+        gAnimSudahFade  = false;
+        gAnimAktifNama  = nullptr;
+    }
+}
+
+static void prosesProbeTouch()
+{
+    if (!gTombolDibuat.load()) return;
+    if (gFnTouchIsDown == nullptr || gFnTouchGetPos == nullptr) return;
+    if (gFnFindPlayerPed == nullptr || gFnFindPlayerPed(0) == nullptr) return;
+    if (gTouchLogCount >= 40) return;
+
+    int nPtr = (gFnOSPointerNum != nullptr) ? gFnOSPointerNum() : -1;
+    if (!gTouchInitLogged)
+    {
+        gTouchInitLogged = true;
+        char initBuf[96];
+        std::snprintf(initBuf, sizeof(initBuf), "TOUCH_INIT nPtr=%d", nPtr);
+        tulisLogTombol(initBuf);
+    }
+
+    for (int i = 0; i < 5; ++i)
+    {
+        bool down = gFnTouchIsDown(i);
+        if (down && !gTouchWasDown[i])
+        {
+            JutsuVec2 pos = gFnTouchGetPos(i);
+            char buf[128];
+            std::snprintf(buf, sizeof(buf), "TOUCH_DOWN idx=%d x=%.2f y=%.2f nPtr=%d",
+                          i, pos.x, pos.y, nPtr);
+            tulisLogTombol(buf);
+            ++gTouchLogCount;
+        }
+        gTouchWasDown[i] = down;
+    }
 }
           
 static void jalankanShunshin()
@@ -1879,7 +1994,10 @@ static void Hook_CGameProcess()
     }
     prosesRantaiKaton(sekarang);
     prosesGelombangShinra(sekarang);
-        prosesHapusAsapShinra(sekarang);
+    prosesHapusAsapShinra(sekarang);
+    prosesStopAnimJutsu(sekarang);
+    prosesProbeTouch();
+
     
 
     if (!gTombolDibuat.load())
