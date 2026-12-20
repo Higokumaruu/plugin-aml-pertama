@@ -1715,7 +1715,7 @@ static void jalankanShinra()
     void* cj = gFnFindPlayerPed(0);
     if (cj == nullptr) return;
     void* vehPlayer = (gFnFindPlayerVehicle != nullptr) ? gFnFindPlayerVehicle(0, false) : nullptr;
-    if (veh == nullptr) mainkanAnimJikaJalanKaki(cj, "riot", "RIOT_ANGRY", 0.60, -6.0f);
+    mainkanAnimJikaJalanKaki(cj, "riot", "RIOT_ANGRY", 0.60, -6.0f);
     
     CVector posAwal = gFnFindPlayerCoors(0);
     float radius = batasiFloat(gShinra.radius, 2.0f, 80.0f);
