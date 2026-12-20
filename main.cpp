@@ -1555,7 +1555,7 @@ static void jalankanShunshin()
     float tz = hitungZTanah(tx, ty, posAwal.z) + 0.35f;
     CVector posAkhir = { tx, ty, tz };
     gFnTeleport(cj, posAkhir, 0);
-    mainkanAnimJikaJalanKaki(cj, "ped", "JUMP_land");
+    mainkanAnimJikaJalanKaki(cj, "bomber", "BOM_Plant_Crouch_Out");
 
 
     char logBuf[160];
@@ -2100,7 +2100,7 @@ static void probeBlokStreaming()
     if (handle == nullptr) handle = dlopen("libGTASA.so", RTLD_NOLOAD);
     if (handle == nullptr)
     {
-        tulisLogTombol("STREAM_PROBE GAGAL: handle libGTASA.so NULL");
+        tulisLogTombol("STREAM_LOAD GAGAL: handle libGTASA.so NULL");
         return;
     }
 
@@ -2113,57 +2113,139 @@ static void probeBlokStreaming()
     using FnGetBlkIdx = int (*)(const char*);
     using FnGetBlk    = void* (*)(const char*);
     using FnGetRefs   = int (*)(int);
+    using FnAddRef    = void (*)(int);
+    using FnReqModel  = void (*)(int, int);
+    using FnLoadAll   = void (*)(bool);
 
-    auto fnGetBlkIdx   = reinterpret_cast<FnGetBlkIdx>(ambilSym("_ZN12CAnimManager22GetAnimationBlockIndexEPKc"));
-    auto fnGetBlk      = reinterpret_cast<FnGetBlk>(ambilSym("_ZN12CAnimManager17GetAnimationBlockEPKc"));
-    auto fnGetRefs     = reinterpret_cast<FnGetRefs>(ambilSym("_ZN12CAnimManager21GetNumRefsToAnimBlockEi"));
-    auto pNumBlk       = reinterpret_cast<int*>(ambilSym("_ZN12CAnimManager16ms_numAnimBlocksE"));
+    auto fnGetBlkIdx = reinterpret_cast<FnGetBlkIdx>(ambilSym("_ZN12CAnimManager22GetAnimationBlockIndexEPKc"));
+    auto fnGetBlk    = reinterpret_cast<FnGetBlk>(ambilSym("_ZN12CAnimManager17GetAnimationBlockEPKc"));
+    auto fnGetRefs   = reinterpret_cast<FnGetRefs>(ambilSym("_ZN12CAnimManager21GetNumRefsToAnimBlockEi"));
+    auto fnAddRef    = reinterpret_cast<FnAddRef>(ambilSym("_ZN12CAnimManager15AddAnimBlockRefEi"));
+    auto fnReqModel  = reinterpret_cast<FnReqModel>(ambilSym("_ZN10CStreaming12RequestModelEii"));
+    auto fnLoadAll   = reinterpret_cast<FnLoadAll>(ambilSym("_ZN10CStreaming22LoadAllRequestedModelsEb"));
+    auto pNumBlk     = reinterpret_cast<int*>(ambilSym("_ZN12CAnimManager16ms_numAnimBlocksE"));
     std::uintptr_t infoBase = ambilSym("_ZN10CStreaming16ms_aInfoForModelE");
 
     int numBlk = -1;
     if (pNumBlk != nullptr) bacaMemAman(reinterpret_cast<std::uintptr_t>(pNumBlk), &numBlk, sizeof(numBlk));
 
-    char head[128];
-    std::snprintf(head, sizeof(head), "STREAM_PROBE numBlk=%d infoBase=0x%llX",
-                  numBlk, static_cast<unsigned long long>(infoBase));
-    tulisLogTombol(head);
+    constexpr int kIfpBaseId = 25575;
+    constexpr int kReqFlags  = 0x02 | 0x08 | 0x10; // GAME_REQUIRED | KEEP_IN_MEMORY | PRIORITY
 
-    const char* target[] = { "ped", "riot", "fight_c" };
-    for (int i = 0; i < 3; ++i)
+    const char* target[] = { "ped", "riot", "fight_c", "bomber" };
+    constexpr int kJmlTarget = 4;
+    bool perluLoad = false;
+
+    for (int i = 0; i < kJmlTarget; ++i)
     {
         int idx = (fnGetBlkIdx != nullptr) ? fnGetBlkIdx(target[i]) : -1;
         void* blk = (fnGetBlk != nullptr) ? fnGetBlk(target[i]) : nullptr;
-        int bLoaded = -1;
-        if (blk != nullptr)
-        {
-            unsigned char ld = 0;
-            if (bacaMemAman(reinterpret_cast<std::uintptr_t>(blk) + 0x10, &ld, 1))
-                bLoaded = static_cast<int>(ld);
-        }
-        int refs = (fnGetRefs != nullptr && idx >= 0) ? fnGetRefs(idx) : -1;
+        unsigned char ld = 0;
+        bool adaLoaded = (blk != nullptr && bacaMemAman(reinterpret_cast<std::uintptr_t>(blk) + 0x10, &ld, 1));
 
-        char hex[64] = "n/a";
-        if (infoBase != 0 && idx >= 0)
+        if (adaLoaded && ld == 0 && idx >= 0 && (numBlk <= 0 || idx < numBlk) &&
+            infoBase != 0 && fnReqModel != nullptr && fnLoadAll != nullptr)
         {
             unsigned char raw[20] = {};
-            std::uintptr_t entry = infoBase + static_cast<std::uintptr_t>(25575 + idx) * 20u;
+            int modelId = kIfpBaseId + idx;
+            std::uintptr_t entry = infoBase + static_cast<std::uintptr_t>(modelId) * 20u;
             if (bacaMemAman(entry, raw, sizeof(raw)))
             {
-                int pos = 0;
-                for (int b = 0; b < 20 && pos < static_cast<int>(sizeof(hex)) - 3; ++b)
+                std::uint32_t cdSize = 0;
+                std::memcpy(&cdSize, raw + 12, 4);
+                unsigned char imgId = raw[7];
+                unsigned char state = raw[16];
+                if (cdSize > 0 && cdSize < 50000u && imgId < 16u && state <= 4u)
                 {
-                    pos += std::snprintf(hex + pos, sizeof(hex) - pos, "%02X", raw[b]);
+                    fnReqModel(modelId, kReqFlags);
+                    perluLoad = true;
+                    char rqBuf[128];
+                    std::snprintf(rqBuf, sizeof(rqBuf),
+                                  "STREAM_REQ [%s] modelId=%d cdSize=%u stateAwal=%u",
+                                  target[i], modelId, static_cast<unsigned>(cdSize),
+                                  static_cast<unsigned>(state));
+                    tulisLogTombol(rqBuf);
                 }
             }
         }
+    }
 
-        char buf[220];
-        std::snprintf(buf, sizeof(buf),
-                      "STREAM_PROBE [%s] idx=%d blk=0x%llX loaded=%d refs=%d info20=%s",
-                      target[i], idx,
-                      static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(blk)),
-                      bLoaded, refs, hex);
-        tulisLogTombol(buf);
+    if (perluLoad && fnLoadAll != nullptr)
+    {
+        fnLoadAll(true);
+    }
+
+    const char* candPed[] = {
+        "JUMP_land", "FALL_land", "FALL_collapse", "FALL_front", "FALL_glide",
+        "EV_dive", "EV_step", "Crouch_Roll_L", "Crouch_Roll_R", "WEAPON_crouch",
+        "JUMP_glide", "run_stop", "run_stopR", "KO_skid_front"
+    };
+    const char* candRiot[] = {
+        "RIOT_ANGRY", "RIOT_ANGRY_B", "RIOT_challenge", "RIOT_CHANT",
+        "RIOT_PUNCHES", "RIOT_shout", "RIOT_FUKU"
+    };
+    const char* candFightC[] = {
+        "FightC_G", "FightC_1", "FightC_2", "FightC_3",
+        "FightC_block", "FightC_Spar", "FightC_Idle", "FightC_M"
+    };
+    const char* candBomber[] = {
+        "BOM_Plant_Crouch_Out", "BOM_Plant_Crouch_In", "BOM_Plant_2Idle",
+        "BOM_Plant", "BOM_Plant_In", "BOM_Plant_Loop"
+    };
+
+    const char** cands[kJmlTarget] = { candPed, candRiot, candFightC, candBomber };
+    int candCounts[kJmlTarget] = {
+        static_cast<int>(sizeof(candPed) / sizeof(candPed[0])),
+        static_cast<int>(sizeof(candRiot) / sizeof(candRiot[0])),
+        static_cast<int>(sizeof(candFightC) / sizeof(candFightC[0])),
+        static_cast<int>(sizeof(candBomber) / sizeof(candBomber[0]))
+    };
+
+    for (int i = 0; i < kJmlTarget; ++i)
+    {
+        int idx = (fnGetBlkIdx != nullptr) ? fnGetBlkIdx(target[i]) : -1;
+        void* blk = (fnGetBlk != nullptr) ? fnGetBlk(target[i]) : nullptr;
+        unsigned char ld = 0;
+        int bLoaded = (blk != nullptr && bacaMemAman(reinterpret_cast<std::uintptr_t>(blk) + 0x10, &ld, 1))
+                          ? static_cast<int>(ld) : -1;
+        int stateAkhir = -1;
+        if (infoBase != 0 && idx >= 0)
+        {
+            unsigned char st = 0;
+            std::uintptr_t entry = infoBase + static_cast<std::uintptr_t>(kIfpBaseId + idx) * 20u;
+            if (bacaMemAman(entry + 16, &st, 1)) stateAkhir = static_cast<int>(st);
+        }
+
+        if (i > 0 && bLoaded == 1 && idx >= 0 && fnAddRef != nullptr)
+        {
+            fnAddRef(idx);
+        }
+        int refs = (fnGetRefs != nullptr && idx >= 0) ? fnGetRefs(idx) : -1;
+
+        char stBuf[160];
+        std::snprintf(stBuf, sizeof(stBuf),
+                      "STREAM_LOAD [%s] idx=%d loaded=%d refs=%d state=%d",
+                      target[i], idx, bLoaded, refs, stateAkhir);
+        tulisLogTombol(stBuf);
+
+        if (bLoaded == 1 && gFnGetAnimFromBlock != nullptr && blk != nullptr)
+        {
+            for (int c = 0; c < candCounts[i]; ++c)
+            {
+                void* hier = gFnGetAnimFromBlock(cands[i][c], blk);
+                if (hier != nullptr)
+                {
+                    float dur = -1.0f;
+                    unsigned char rawDur[4] = {};
+                    if (bacaMemAman(reinterpret_cast<std::uintptr_t>(hier) + 0x18, rawDur, 4))
+                        std::memcpy(&dur, rawDur, 4);
+                    char cBuf[128];
+                    std::snprintf(cBuf, sizeof(cBuf), "ANIM_CAND %s/%s dur=%.2fs",
+                                  target[i], cands[i][c], dur);
+                    tulisLogTombol(cBuf);
+                }
+            }
+        }
     }
 }
 
