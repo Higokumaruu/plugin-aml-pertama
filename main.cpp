@@ -1351,24 +1351,29 @@ static void mainkanAnimJikaJalanKaki(void* cj, const char* namaBlok, const char*
     constexpr float kBlendDelta = 12.0f;
     void* assoc = gFnBlendAnimHier(clump, hier, kFlagsAnim, kBlendDelta);
 
+        double durTahanLog = 0.0;
     if (assoc != nullptr)
     {
         double skrg = waktuSekarangDetik();
-        double durTahan = (durasi >= 0.25f && durasi <= 1.20f) ? static_cast<double>(durasi) : 0.60;
+        double durTahan = (durasi >= 0.10f && durasi <= 1.20f)
+            ? (static_cast<double>(durasi) * 0.80)
+            : 0.35;
+        durTahanLog = durTahan;
         gAnimJutsuAktif = true;
-        gAnimSudahFade  = false;
-        gAnimAktifNama  = namaAnim;
-        gAnimWaktuFade  = skrg + durTahan;
-        gAnimWaktuHapus = gAnimWaktuFade + 0.18;
+        gAnimSudahFade = false;
+        gAnimAktifNama = namaAnim;
+        gAnimWaktuFade = skrg + durTahan;
+        gAnimWaktuHapus = gAnimWaktuFade + 0.14;
     }
 
     char buf[192];
     std::snprintf(buf, sizeof(buf),
-                  "ANIM_PLAY %s/%s dur=%.2fs assoc=0x%llX flags=0x%X",
-                  namaBlok, namaAnim, durasi,
+                  "ANIM_PLAY %s/%s dur=%.2fs fadeAt=%.2fs assoc=0x%llX flags=0x%X",
+                  namaBlok, namaAnim, durasi, durTahanLog,
                   static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(assoc)),
                   kFlagsAnim);
     tulisLogTombol(buf);
+
 }
 
 static void prosesStopAnimJutsu(double sekarang)
@@ -1404,8 +1409,8 @@ static void prosesStopAnimJutsu(double sekarang)
         gAnimSudahFade = true;
         if (gFnRpAnimSetBlendDeltas != nullptr)
         {
-            gFnRpAnimSetBlendDeltas(clump, 0x10u, -8.0f);
-            tulisLogTombol("ANIM_STOP: mulai fade-out (0x10, -8.0)");
+            gFnRpAnimSetBlendDeltas(clump, 0x10u, -10.0f);
+            tulisLogTombol("ANIM_STOP: mulai fade-out (0x10, -10.0)");
             return;
         }
         gAnimWaktuHapus = sekarang;
@@ -1550,7 +1555,7 @@ static void jalankanShunshin()
     float tz = hitungZTanah(tx, ty, posAwal.z) + 0.35f;
     CVector posAkhir = { tx, ty, tz };
     gFnTeleport(cj, posAkhir, 0);
-    mainkanAnimJikaJalanKaki(cj, "ped", "JUMP_launch_R");
+    mainkanAnimJikaJalanKaki(cj, "ped", "JUMP_land");
 
 
     char logBuf[160];
@@ -2083,7 +2088,87 @@ static void pollTombolDiUI(void* /*data*/)
 // =======================================================
 // 6. HOOK CGame::Process() (DETAK JANTUNG GAME)
 // =======================================================
-static void Hook_CGameProcess()
+static bool gSudahProbeStream = false;
+
+static void probeBlokStreaming()
+{
+    if (gSudahProbeStream) return;
+    if (gFnFindPlayerPed == nullptr || gFnFindPlayerPed(0) == nullptr) return;
+    gSudahProbeStream = true;
+
+    void* handle = (aml != nullptr) ? aml->GetLibHandle("libGTASA.so") : nullptr;
+    if (handle == nullptr) handle = dlopen("libGTASA.so", RTLD_NOLOAD);
+    if (handle == nullptr)
+    {
+        tulisLogTombol("STREAM_PROBE GAGAL: handle libGTASA.so NULL");
+        return;
+    }
+
+    auto ambilSym = [handle](const char* s) -> std::uintptr_t {
+        std::uintptr_t addr = (aml != nullptr) ? aml->GetSym(handle, s) : 0;
+        if (addr == 0) addr = reinterpret_cast<std::uintptr_t>(dlsym(handle, s));
+        return addr;
+    };
+
+    using FnGetBlkIdx = int (*)(const char*);
+    using FnGetBlk    = void* (*)(const char*);
+    using FnGetRefs   = int (*)(int);
+
+    auto fnGetBlkIdx   = reinterpret_cast<FnGetBlkIdx>(ambilSym("_ZN12CAnimManager22GetAnimationBlockIndexEPKc"));
+    auto fnGetBlk      = reinterpret_cast<FnGetBlk>(ambilSym("_ZN12CAnimManager17GetAnimationBlockEPKc"));
+    auto fnGetRefs     = reinterpret_cast<FnGetRefs>(ambilSym("_ZN12CAnimManager21GetNumRefsToAnimBlockEi"));
+    auto pNumBlk       = reinterpret_cast<int*>(ambilSym("_ZN12CAnimManager16ms_numAnimBlocksE"));
+    std::uintptr_t infoBase = ambilSym("_ZN10CStreaming16ms_aInfoForModelE");
+
+    int numBlk = -1;
+    if (pNumBlk != nullptr) bacaMemAman(reinterpret_cast<std::uintptr_t>(pNumBlk), &numBlk, sizeof(numBlk));
+
+    char head[128];
+    std::snprintf(head, sizeof(head), "STREAM_PROBE numBlk=%d infoBase=0x%llX",
+                  numBlk, static_cast<unsigned long long>(infoBase));
+    tulisLogTombol(head);
+
+    const char* target[] = { "ped", "riot", "fight_c" };
+    for (int i = 0; i < 3; ++i)
+    {
+        int idx = (fnGetBlkIdx != nullptr) ? fnGetBlkIdx(target[i]) : -1;
+        void* blk = (fnGetBlk != nullptr) ? fnGetBlk(target[i]) : nullptr;
+        int bLoaded = -1;
+        if (blk != nullptr)
+        {
+            unsigned char ld = 0;
+            if (bacaMemAman(reinterpret_cast<std::uintptr_t>(blk) + 0x10, &ld, 1))
+                bLoaded = static_cast<int>(ld);
+        }
+        int refs = (fnGetRefs != nullptr && idx >= 0) ? fnGetRefs(idx) : -1;
+
+        char hex[64] = "n/a";
+        if (infoBase != 0 && idx >= 0)
+        {
+            unsigned char raw[20] = {};
+            std::uintptr_t entry = infoBase + static_cast<std::uintptr_t>(25575 + idx) * 20u;
+            if (bacaMemAman(entry, raw, sizeof(raw)))
+            {
+                int pos = 0;
+                for (int b = 0; b < 20 && pos < static_cast<int>(sizeof(hex)) - 3; ++b)
+                {
+                    pos += std::snprintf(hex + pos, sizeof(hex) - pos, "%02X", raw[b]);
+                }
+            }
+        }
+
+        char buf[220];
+        std::snprintf(buf, sizeof(buf),
+                      "STREAM_PROBE [%s] idx=%d blk=0x%llX loaded=%d refs=%d info20=%s",
+                      target[i], idx,
+                      static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(blk)),
+                      bLoaded, refs, hex);
+        tulisLogTombol(buf);
+    }
+}
+
+            
+            static void Hook_CGameProcess()
 {
     if (Orig_CGameProcess != nullptr)
     {
@@ -2120,7 +2205,8 @@ static void Hook_CGameProcess()
     prosesHapusAsapShinra(sekarang);
     prosesStopAnimJutsu(sekarang);
     prosesProbeTouch(sekarang);
-
+    probeBlokStreaming();
+    
 
     
 
