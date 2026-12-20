@@ -1285,7 +1285,11 @@ static void* ambilClumpCJAman(void* cj, bool catatLog)
     return clump;
 }
 
-static void mainkanAnimJikaJalanKaki(void* cj, const char* namaBlok, const char* namaAnim)
+static float gAnimFadeDelta = -6.0f;
+
+static void mainkanAnimJikaJalanKaki(void* cj, const char* namaBlok, const char* namaAnim,
+                                     double durTahanOverride = 0.0, float fadeDelta = -6.0f)
+
 {
     if (cj == nullptr || namaBlok == nullptr || namaAnim == nullptr) return;
     if (gFnGetAnimBlock == nullptr || gFnGetAnimFromBlock == nullptr || gFnBlendAnimHier == nullptr)
@@ -1351,19 +1355,21 @@ static void mainkanAnimJikaJalanKaki(void* cj, const char* namaBlok, const char*
     constexpr float kBlendDelta = 12.0f;
     void* assoc = gFnBlendAnimHier(clump, hier, kFlagsAnim, kBlendDelta);
 
-        double durTahanLog = 0.0;
+    double durTahanLog = 0.0;
     if (assoc != nullptr)
     {
         double skrg = waktuSekarangDetik();
-        double durTahan = (durasi >= 0.10f && durasi <= 1.20f)
+        double durTahan = (durasi >= 0.10f && durasi <= 2.50f)
             ? (static_cast<double>(durasi) * 0.80)
             : 0.35;
+        if (durTahanOverride > 0.0) durTahan = durTahanOverride;
         durTahanLog = durTahan;
         gAnimJutsuAktif = true;
         gAnimSudahFade = false;
         gAnimAktifNama = namaAnim;
+        gAnimFadeDelta = fadeDelta;
         gAnimWaktuFade = skrg + durTahan;
-        gAnimWaktuHapus = gAnimWaktuFade + 0.14;
+        gAnimWaktuHapus = gAnimWaktuFade + 0.24;
     }
 
     char buf[192];
@@ -1409,8 +1415,11 @@ static void prosesStopAnimJutsu(double sekarang)
         gAnimSudahFade = true;
         if (gFnRpAnimSetBlendDeltas != nullptr)
         {
-            gFnRpAnimSetBlendDeltas(clump, 0x10u, -10.0f);
-            tulisLogTombol("ANIM_STOP: mulai fade-out (0x10, -10.0)");
+            gFnRpAnimSetBlendDeltas(clump, 0x10u, gAnimFadeDelta);
+            char fadeBuf[96];
+            std::snprintf(fadeBuf, sizeof(fadeBuf), "ANIM_STOP: mulai fade-out (0x10, %.1f)", gAnimFadeDelta);
+            tulisLogTombol(fadeBuf);
+
             return;
         }
         gAnimWaktuHapus = sekarang;
@@ -1555,7 +1564,7 @@ static void jalankanShunshin()
     float tz = hitungZTanah(tx, ty, posAwal.z) + 0.35f;
     CVector posAkhir = { tx, ty, tz };
     gFnTeleport(cj, posAkhir, 0);
-    mainkanAnimJikaJalanKaki(cj, "bomber", "BOM_Plant_Crouch_Out");
+    mainkanAnimJikaJalanKaki(cj, "bomber", "BOM_Plant_Crouch_Out", 0.45, -5.5f);
 
 
     char logBuf[160];
@@ -1706,7 +1715,8 @@ static void jalankanShinra()
     void* cj = gFnFindPlayerPed(0);
     if (cj == nullptr) return;
     void* vehPlayer = (gFnFindPlayerVehicle != nullptr) ? gFnFindPlayerVehicle(0, false) : nullptr;
-
+    if (veh == nullptr) mainkanAnimJikaJalanKaki(cj, "riot", "RIOT_ANGRY", 0.60, -6.0f);
+    
     CVector posAwal = gFnFindPlayerCoors(0);
     float radius = batasiFloat(gShinra.radius, 2.0f, 80.0f);
     float kekuatan = batasiFloat(gShinra.kekuatan, 1.0f, 150.0f);
@@ -1937,7 +1947,8 @@ static void mulaiKaton(double sekarang)
     gKatonJarakAntar = batasiFloat(gKaton.jarakAntar, 1.5f, 10.0f);
     gKatonWaktuBerikut = sekarang;
     gKatonAktifJalan = true;
-
+    mainkanAnimJikaJalanKaki(cj, "fight_c", "FightC_G", 0.55, -6.0f);
+    
     char logBuf[140];
     std::snprintf(logBuf, sizeof(logBuf),
         "KATON MULAI: %d ledakan, jarak=%.1f, dir=(%.2f,%.2f)",
