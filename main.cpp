@@ -348,6 +348,8 @@ static void tulisLogStatus(const std::string& pathLog)
 // =======================================================
 // 5. PEMBUATAN & PEMBACAAN TOMBOL OVERLAY (JAVA UI THREAD)
 // =======================================================
+static void setKotakTombolIdx(int idx, float x1, float y1, float x2, float y2, float padPx);
+
 static void buatTombolDiUI(void* /*data*/)
 {
     LepasTaskGuard lepas;
@@ -617,6 +619,46 @@ static void buatTombolDiUI(void* /*data*/)
             "BERHASIL membuat %d tombol! Layar=%dx%d DPI=%d UkuranPx=%d AtasPx=%d KananPx=%d",
             jumlahTombolAktif, wLayar, hLayar, dpi, ukuranPx, marginAtasPx, marginKananPx);
         tulisLogTombol(buf);
+                if (wLayar > 0 && hLayar > 0)
+        {
+            int lebarLandscape = (wLayar >= hLayar) ? wLayar : hLayar;
+            bool vertikal = gTombol.susunanVertikal;
+            float uPx = static_cast<float>(ukuranPx);
+            float padPx = uPx * 0.18f;
+
+            int totalW = vertikal ? ukuranPx : 0;
+            int totalH = vertikal ? 0 : ukuranPx;
+            for (int i = 0; i < JUMLAH_JUTSU; ++i)
+            {
+                if (!aktifJutsu[i]) continue;
+                int mKanan = (!vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
+                int mBawah = (vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
+                if (vertikal) totalH += ukuranPx + mBawah;
+                else          totalW += ukuranPx + mKanan;
+            }
+
+            float curX = static_cast<float>(lebarLandscape - marginKananPx - totalW);
+            float curY = static_cast<float>(marginAtasPx);
+            for (int i = 0; i < JUMLAH_JUTSU; ++i)
+            {
+                if (!aktifJutsu[i]) continue;
+                setKotakTombolIdx(i, curX, curY, curX + uPx, curY + uPx, padPx);
+
+                char kotakBuf[128];
+                std::snprintf(kotakBuf, sizeof(kotakBuf),
+                              "KOTAK_UI[%d] x=%.0f..%.0f y=%.0f..%.0f pad=%.0f (%s)",
+                              i, curX, curX + uPx, curY, curY + uPx,
+                              (padPx < 12.0f) ? 12.0f : padPx,
+                              vertikal ? "V" : "H");
+                tulisLogTombol(kotakBuf);
+
+                int mKanan = (!vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
+                int mBawah = (vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
+                if (vertikal) curY += static_cast<float>(ukuranPx + mBawah);
+                else          curX += static_cast<float>(ukuranPx + mKanan);
+            }
+        }
+
                 if (gBisaShowToast) aml->ShowToast(false, "Jutsu Pack v0.2: %d tombol aktif!", jumlahTombolAktif);
 
     }
@@ -726,6 +768,44 @@ static const char* gAnimAktifNama    = nullptr;
 static bool        gTouchWasDown[5]  = {};
 static int         gTouchLogCount    = 0;
 static bool        gTouchInitLogged  = false;
+struct KotakTombol
+{
+    std::atomic<float> x1{0.0f}, y1{0.0f}, x2{0.0f}, y2{0.0f};
+    std::atomic<float> pad{20.0f};
+    std::atomic<bool>  siap{false};
+};
+
+static KotakTombol gKotakSHN;
+static KotakTombol gKotakSNR;
+static KotakTombol gKotakKTN;
+
+static double gWaktuHitTombol[3] = { -100.0, -100.0, -100.0 };
+// Sesuaikan nilai cooldown multi-touch (detik) dengan CD masing-masing jurus
+static constexpr double kCooldownTombol[3] = { 3.0, 3.0, 3.0 }; // SHN, SNR, KTN
+
+static void setKotakTombol(KotakTombol& k, float x1, float y1, float x2, float y2, float padPx)
+{
+    float p = (padPx < 12.0f) ? 12.0f : padPx;
+    k.x1.store(x1);
+    k.y1.store(y1);
+    k.x2.store(x2);
+    k.y2.store(y2);
+    k.pad.store(p);
+    k.siap.store(true);
+}
+static void setKotakTombolIdx(int idx, float x1, float y1, float x2, float y2, float padPx)
+{
+    if (idx == 0)      setKotakTombol(gKotakSHN, x1, y1, x2, y2, padPx);
+    else if (idx == 1) setKotakTombol(gKotakSNR, x1, y1, x2, y2, padPx);
+    else if (idx == 2) setKotakTombol(gKotakKTN, x1, y1, x2, y2, padPx);
+}
+static bool dalamKotak(float x, float y, const KotakTombol& k)
+{
+    if (!k.siap.load()) return false;
+    float p = k.pad.load();
+    return (x >= (k.x1.load() - p) && x <= (k.x2.load() + p) &&
+            y >= (k.y1.load() - p) && y <= (k.y2.load() + p));
+}
 
 
 static FnFindPlayerPed       gFnFindPlayerPed       = nullptr;
@@ -1340,12 +1420,11 @@ static void prosesStopAnimJutsu(double sekarang)
     }
 }
 
-static void prosesProbeTouch()
+static void prosesProbeTouch(double sekarang)
 {
     if (!gTombolDibuat.load()) return;
     if (gFnTouchIsDown == nullptr || gFnTouchGetPos == nullptr) return;
     if (gFnFindPlayerPed == nullptr || gFnFindPlayerPed(0) == nullptr) return;
-    if (gTouchLogCount >= 40) return;
 
     int nPtr = (gFnOSPointerNum != nullptr) ? gFnOSPointerNum() : -1;
     if (!gTouchInitLogged)
@@ -1362,15 +1441,44 @@ static void prosesProbeTouch()
         if (down && !gTouchWasDown[i])
         {
             JutsuVec2 pos = gFnTouchGetPos(i);
-            char buf[128];
-            std::snprintf(buf, sizeof(buf), "TOUCH_DOWN idx=%d x=%.2f y=%.2f nPtr=%d",
-                          i, pos.x, pos.y, nPtr);
-            tulisLogTombol(buf);
-            ++gTouchLogCount;
+            if (gTouchLogCount < 40)
+            {
+                char buf[128];
+                std::snprintf(buf, sizeof(buf), "TOUCH_DOWN idx=%d x=%.1f y=%.1f nPtr=%d",
+                              i, pos.x, pos.y, nPtr);
+                tulisLogTombol(buf);
+                ++gTouchLogCount;
+            }
+
+            if (dalamKotak(pos.x, pos.y, gKotakSHN))
+            {
+                if (sekarang - gWaktuHitTombol[0] >= kCooldownTombol[0])
+                {
+                    tulisLogTombol("TOUCH_HIT: SHN (multi-touch)");
+                    gMintaShunshin.store(true);
+                }
+            }
+            else if (dalamKotak(pos.x, pos.y, gKotakSNR))
+            {
+                if (sekarang - gWaktuHitTombol[1] >= kCooldownTombol[1])
+                {
+                    tulisLogTombol("TOUCH_HIT: SNR (multi-touch)");
+                    gMintaShinra.store(true);
+                }
+            }
+            else if (dalamKotak(pos.x, pos.y, gKotakKTN))
+            {
+                if (sekarang - gWaktuHitTombol[2] >= kCooldownTombol[2])
+                {
+                    tulisLogTombol("TOUCH_HIT: KTN (multi-touch)");
+                    gMintaKaton.store(true);
+                }
+            }
         }
         gTouchWasDown[i] = down;
     }
 }
+
           
 static void jalankanShunshin()
 {
@@ -1980,23 +2088,27 @@ static void Hook_CGameProcess()
 
             double sekarang = waktuSekarangDetik();
 
-    if (gMintaShunshin.exchange(false))
+    if (gMintaShunshin.exchange(false) && (sekarang - gWaktuHitTombol[0] >= 0.35))
     {
+        gWaktuHitTombol[0] = sekarang;
         jalankanShunshin();
     }
-    if (gMintaShinra.exchange(false))
+    if (gMintaShinra.exchange(false) && (sekarang - gWaktuHitTombol[1] >= 0.35))
     {
+        gWaktuHitTombol[1] = sekarang;
         jalankanShinra();
     }
-    if (gMintaKaton.exchange(false))
+    if (gMintaKaton.exchange(false) && (sekarang - gWaktuHitTombol[2] >= 0.35))
     {
+        gWaktuHitTombol[2] = sekarang;
         mulaiKaton(sekarang);
     }
     prosesRantaiKaton(sekarang);
     prosesGelombangShinra(sekarang);
     prosesHapusAsapShinra(sekarang);
     prosesStopAnimJutsu(sekarang);
-    prosesProbeTouch();
+    prosesProbeTouch(sekarang);
+
 
     
 
