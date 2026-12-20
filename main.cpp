@@ -13,6 +13,9 @@
 #include <time.h>
 #include <cstring>
 #include <type_traits>
+#include <elf.h>
+#include <link.h>
+
 
 static bool gBisaShowToast       = false;
 static bool gBisaGetJNIEnv       = false;
@@ -721,10 +724,8 @@ static std::uintptr_t      gZtvTrain            = 0;
 static std::uintptr_t cariSimbolGTASA(void* handle, const char* nama)
 {
     if (handle == nullptr || nama == nullptr) return 0;
-    std::uintptr_t addr = 0;
-    if (aml != nullptr) addr = aml->GetSym(handle, nama);
-    if (addr == 0) addr = reinterpret_cast<std::uintptr_t>(dlsym(handle, nama));
-    return addr;
+    if (aml != nullptr) return aml->GetSym(handle, nama);
+    return reinterpret_cast<std::uintptr_t>(dlsym(handle, nama));
 }
 
 static std::uintptr_t cariSimbolPilih(void* handle, const char* label, const char* const* daftar, int jumlah)
@@ -745,6 +746,190 @@ static std::uintptr_t cariSimbolPilih(void* handle, const char* label, const cha
     tulisLogTombol(buf);
     return 0;
 }
+static int scanSimbolAnimCallback(struct dl_phdr_info* info, size_t, void*)
+{
+    if (info == nullptr || info->dlpi_name == nullptr) return 0;
+    if (std::strstr(info->dlpi_name, "libGTASA.so") == nullptr) return 0;
+
+    if (info->dlpi_phdr == nullptr || info->dlpi_phnum == 0)
+    {
+        tulisLogTombol("ANIM_SYM GAGAL: phdr kosong.");
+        return 1;
+    }
+
+    struct RentangMem { std::uintptr_t awal; std::uintptr_t akhir; };
+    RentangMem seg[16] = {};
+    int jmlSeg = 0;
+    std::uintptr_t baseAddr = static_cast<std::uintptr_t>(info->dlpi_addr);
+    std::uintptr_t dynAddr = 0;
+
+    for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i)
+    {
+        const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+        std::uintptr_t s = baseAddr + static_cast<std::uintptr_t>(ph.p_vaddr);
+        if (ph.p_type == PT_LOAD && (ph.p_flags & PF_R) != 0 && jmlSeg < 16)
+        {
+            seg[jmlSeg++] = { s, s + static_cast<std::uintptr_t>(ph.p_memsz) };
+        }
+        else if (ph.p_type == PT_DYNAMIC)
+        {
+            dynAddr = s;
+        }
+    }
+
+    auto dalamRentang = [&](std::uintptr_t addr, std::size_t len) -> bool
+    {
+        for (int i = 0; i < jmlSeg; ++i)
+        {
+            if (addr >= seg[i].awal && addr <= seg[i].akhir && len <= (seg[i].akhir - addr))
+                return true;
+        }
+        return false;
+    };
+
+    auto fixAddr = [&](std::uintptr_t p) -> std::uintptr_t
+    {
+        if (p == 0) return 0;
+        if (dalamRentang(p, 1)) return p;
+        if (p <= UINTPTR_MAX - baseAddr && dalamRentang(baseAddr + p, 1)) return baseAddr + p;
+        return 0;
+    };
+
+    if (dynAddr == 0 || !dalamRentang(dynAddr, sizeof(ElfW(Dyn))))
+    {
+        tulisLogTombol("ANIM_SYM GAGAL: PT_DYNAMIC tidak terbaca.");
+        return 1;
+    }
+
+    std::uintptr_t symtabRaw = 0;
+    std::uintptr_t strtabRaw = 0;
+    std::size_t strSz = 0;
+    std::uintptr_t hashRaw = 0;
+    std::uintptr_t gnuHashRaw = 0;
+
+    const ElfW(Dyn)* dyn = reinterpret_cast<const ElfW(Dyn)*>(dynAddr);
+    for (std::size_t k = 0; k < 256; ++k)
+    {
+        if (!dalamRentang(dynAddr + k * sizeof(ElfW(Dyn)), sizeof(ElfW(Dyn)))) break;
+        if (dyn[k].d_tag == DT_NULL) break;
+        switch (dyn[k].d_tag)
+        {
+            case DT_SYMTAB:   symtabRaw  = static_cast<std::uintptr_t>(dyn[k].d_un.d_ptr); break;
+            case DT_STRTAB:   strtabRaw  = static_cast<std::uintptr_t>(dyn[k].d_un.d_ptr); break;
+            case DT_STRSZ:    strSz      = static_cast<std::size_t>(dyn[k].d_un.d_val);    break;
+            case DT_HASH:     hashRaw    = static_cast<std::uintptr_t>(dyn[k].d_un.d_ptr); break;
+            case DT_GNU_HASH: gnuHashRaw = static_cast<std::uintptr_t>(dyn[k].d_un.d_ptr); break;
+            default: break;
+        }
+    }
+
+    std::uintptr_t symtabAddr  = fixAddr(symtabRaw);
+    std::uintptr_t strtabAddr  = fixAddr(strtabRaw);
+    std::uintptr_t hashAddr    = fixAddr(hashRaw);
+    std::uintptr_t gnuHashAddr = fixAddr(gnuHashRaw);
+
+    if (symtabAddr == 0 || strtabAddr == 0 || strSz == 0)
+    {
+        tulisLogTombol("ANIM_SYM GAGAL: SYMTAB/STRTAB tidak lengkap.");
+        return 1;
+    }
+
+    std::uint32_t jmlSym = 0;
+    if (hashAddr != 0 && dalamRentang(hashAddr, 8))
+    {
+        jmlSym = reinterpret_cast<const std::uint32_t*>(hashAddr)[1];
+    }
+    else if (gnuHashAddr != 0 && dalamRentang(gnuHashAddr, 16))
+    {
+        const std::uint32_t* gh = reinterpret_cast<const std::uint32_t*>(gnuHashAddr);
+        std::uint32_t nbuckets  = gh[0];
+        std::uint32_t symoffset = gh[1];
+        std::uint32_t bloomSize = gh[2];
+        std::uintptr_t bucketsAddr = gnuHashAddr + 16u +
+            static_cast<std::uintptr_t>(bloomSize) * sizeof(ElfW(Addr));
+
+        if (nbuckets > 0 && nbuckets < 200000u && bloomSize < 200000u &&
+            dalamRentang(bucketsAddr, static_cast<std::size_t>(nbuckets) * 4u))
+        {
+            const std::uint32_t* buckets = reinterpret_cast<const std::uint32_t*>(bucketsAddr);
+            std::uint32_t maxIdx = 0;
+            for (std::uint32_t b = 0; b < nbuckets; ++b)
+            {
+                if (buckets[b] > maxIdx) maxIdx = buckets[b];
+            }
+            if (maxIdx < symoffset)
+            {
+                jmlSym = symoffset;
+            }
+            else
+            {
+                const std::uint32_t* chains = buckets + nbuckets;
+                while (maxIdx < 200000u)
+                {
+                    std::uintptr_t ce = reinterpret_cast<std::uintptr_t>(&chains[maxIdx - symoffset]);
+                    if (!dalamRentang(ce, 4u)) break;
+                    std::uint32_t h = chains[maxIdx - symoffset];
+                    ++maxIdx;
+                    if ((h & 1u) != 0u) break;
+                }
+                jmlSym = maxIdx;
+            }
+        }
+    }
+
+    if (jmlSym == 0 || jmlSym > 200000u)
+    {
+        char errBuf[96];
+        std::snprintf(errBuf, sizeof(errBuf), "ANIM_SYM GAGAL: jmlSym tidak valid (%u).", jmlSym);
+        tulisLogTombol(errBuf);
+        return 1;
+    }
+
+    int dicetak = 0;
+    for (std::uint32_t i = 0; i < jmlSym; ++i)
+    {
+        std::uintptr_t entry = symtabAddr + static_cast<std::uintptr_t>(i) * sizeof(ElfW(Sym));
+        if (!dalamRentang(entry, sizeof(ElfW(Sym)))) break;
+        const ElfW(Sym)& sym = *reinterpret_cast<const ElfW(Sym)*>(entry);
+        if (sym.st_shndx == SHN_UNDEF || sym.st_name == 0 || sym.st_name >= strSz) continue;
+
+        std::uintptr_t strPtr = strtabAddr + static_cast<std::uintptr_t>(sym.st_name);
+        std::size_t sisa = strSz - static_cast<std::size_t>(sym.st_name);
+        std::size_t maxCek = (sisa < 256u) ? sisa : 256u;
+        if (!dalamRentang(strPtr, maxCek)) continue;
+
+        const char* nama = reinterpret_cast<const char*>(strPtr);
+        if (std::memchr(nama, '\0', maxCek) == nullptr) continue;
+
+        if (std::strstr(nama, "AnimManager") != nullptr ||
+            std::strstr(nama, "BlendAnimation") != nullptr ||
+            std::strstr(nama, "AddAnimation") != nullptr ||
+            std::strstr(nama, "RpAnimBlend") != nullptr ||
+            std::strstr(nama, "AnimBlendAssocGroup") != nullptr ||
+            std::strstr(nama, "GetAnimation") != nullptr)
+        {
+            if (dicetak < 120)
+            {
+                char buf[320];
+                std::snprintf(buf, sizeof(buf), "ANIM_SYM [t=%u] %s",
+                              static_cast<unsigned>(sym.st_info & 0x0Fu), nama);
+                tulisLogTombol(buf);
+                ++dicetak;
+            }
+        }
+    }
+
+    char ringkas[96];
+    std::snprintf(ringkas, sizeof(ringkas), "ANIM_SYM SELESAI: total=%u dicetak=%d", jmlSym, dicetak);
+    tulisLogTombol(ringkas);
+    return 1;
+}
+
+static void dumpSimbolAnimGTASA()
+{
+    dl_iterate_phdr(scanSimbolAnimCallback, nullptr);
+}
+
 
 static void muatSimbolJurus(void* handle)
 {
@@ -855,6 +1040,8 @@ static void muatSimbolJurus(void* handle)
     (void)cariSimbolPilih(handle, "Anim_RIOT_ANGRY", sAnimRiot, 1);
     (void)cariSimbolPilih(handle, "Anim_FightC_G", sAnimFight, 1);
     */
+                dumpSimbolAnimGTASA();
+                
     
     
     
