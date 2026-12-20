@@ -1022,24 +1022,36 @@ static int scanSimbolAnimCallback(struct dl_phdr_info* info, size_t, void*)
         const char* nama = reinterpret_cast<const char*>(strPtr);
         if (std::memchr(nama, '\0', maxCek) == nullptr) continue;
 
-                if (std::strstr(nama, "TouchEvent") != nullptr ||
-            std::strstr(nama, "AND_Touch") != nullptr ||
-            std::strstr(nama, "TouchInterface") != nullptr ||
-            std::strstr(nama, "OS_Pointer") != nullptr ||
-            std::strstr(nama, "NVEvent") != nullptr ||
-            std::strstr(nama, "ProcessTouch") != nullptr ||
-            std::strstr(nama, "HandleTouch") != nullptr)
+        bool isStream =
+            (std::strstr(nama, "CAnimManager") != nullptr) ||
+            (std::strstr(nama, "AnimBlock") != nullptr) ||
+            (std::strstr(nama, "LoadAnim") != nullptr) ||
+            (std::strstr(nama, "IFP") != nullptr) ||
+            (std::strstr(nama, "Ifp") != nullptr) ||
+            (std::strstr(nama, "CStreaming") != nullptr &&
+             (std::strstr(nama, "RequestModel") != nullptr ||
+              std::strstr(nama, "LoadAllRequested") != nullptr ||
+              std::strstr(nama, "LoadRequested") != nullptr ||
+              std::strstr(nama, "SetModelIsDeletable") != nullptr ||
+              std::strstr(nama, "RemoveModel") != nullptr ||
+              std::strstr(nama, "HasModelLoaded") != nullptr ||
+              std::strstr(nama, "aInfoForModel") != nullptr ||
+              std::strstr(nama, "Anim") != nullptr ||
+              std::strstr(nama, "Ifp") != nullptr ||
+              std::strstr(nama, "IFP") != nullptr));
 
+        if (isStream)
         {
-            if (dicetak < 120)
+            if (dicetak < 250)
             {
                 char buf[320];
-                std::snprintf(buf, sizeof(buf), "TOUCH_SYM [t=%u] %s",
+                std::snprintf(buf, sizeof(buf), "STREAM_SYM [t=%u] %s",
                               static_cast<unsigned>(sym.st_info & 0x0Fu), nama);
                 tulisLogTombol(buf);
                 ++dicetak;
             }
         }
+
     }
 
     char ringkas[96];
@@ -1538,7 +1550,7 @@ static void jalankanShunshin()
     float tz = hitungZTanah(tx, ty, posAwal.z) + 0.35f;
     CVector posAkhir = { tx, ty, tz };
     gFnTeleport(cj, posAkhir, 0);
-    mainkanAnimJikaJalanKaki(cj, "ped", "handsup");
+    mainkanAnimJikaJalanKaki(cj, "ped", "JUMP_launch_R");
 
 
     char logBuf[160];
