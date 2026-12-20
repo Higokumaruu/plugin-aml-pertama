@@ -15,6 +15,8 @@
 #include <type_traits>
 #include <elf.h>
 #include <link.h>
+#include <unistd.h>
+
 
 
 static bool gBisaShowToast       = false;
@@ -681,11 +683,27 @@ static double  gShinraWaktuBerikut  = 0.0;
 using FnFxVoid    = void (*)(void*);
 using FnFxRate    = void (*)(void*, float);
 using FnFxDestroy = void (*)(void*, void*);
-using FnSetAnimBlend = void (*)(void*, const char*, const char*, float, bool);
-using FnGetAnimAssoc = void* (*)(int, const char*);
+using FnGetAnimBlock        = void* (*)(const char*);
+using FnGetAnimBlockIdx     = int   (*)(const char*);
+using FnGetAnimFromBlock    = void* (*)(const char*, const void*);
+using FnUncompressAnim      = void  (*)(void*);
+using FnBlendAnimHier       = void* (*)(void*, void*, int, float);
+using FnBlendAnimId         = void* (*)(void*, int, int, float);
+using FnRpAnimClumpIsInit   = int   (*)(void*);
+using FnRpAnimClumpGetAssoc = void* (*)(void*, const char*);
+using FnAddAnimBlockRef     = void  (*)(int);
 
-static FnSetAnimBlend gFnSetAnimBlend = nullptr;
-static FnGetAnimAssoc gFnGetAnimAssoc = nullptr;
+static FnGetAnimBlock        gFnGetAnimBlock        = nullptr;
+static FnGetAnimBlockIdx     gFnGetAnimBlockIdx     = nullptr;
+static FnGetAnimFromBlock    gFnGetAnimFromBlock    = nullptr;
+static FnUncompressAnim      gFnUncompressAnim      = nullptr;
+static FnBlendAnimHier       gFnBlendAnimHier       = nullptr;
+static FnBlendAnimId         gFnBlendAnimId         = nullptr;
+static FnRpAnimClumpIsInit   gFnRpAnimClumpIsInit   = nullptr;
+static FnRpAnimClumpGetAssoc gFnRpAnimClumpGetAssoc = nullptr;
+static FnAddAnimBlockRef     gFnAddAnimBlockRef     = nullptr;
+static bool                  gSudahProbeAnim        = false;
+
 
 static FnFindPlayerPed       gFnFindPlayerPed       = nullptr;
 static FnFindPlayerVehicle   gFnFindPlayerVehicle   = nullptr;
@@ -1040,7 +1058,28 @@ static void muatSimbolJurus(void* handle)
     (void)cariSimbolPilih(handle, "Anim_RIOT_ANGRY", sAnimRiot, 1);
     (void)cariSimbolPilih(handle, "Anim_FightC_G", sAnimFight, 1);
     */
-                dumpSimbolAnimGTASA();
+    // dumpSimbolAnimGTASA();
+
+    const char* sAnimGetBlk[]    = { "_ZN12CAnimManager17GetAnimationBlockEPKc" };
+    const char* sAnimGetBlkIdx[] = { "_ZN12CAnimManager22GetAnimationBlockIndexEPKc" };
+    const char* sAnimGetFrom[]   = { "_ZN12CAnimManager12GetAnimationEPKcPK10CAnimBlock" };
+    const char* sAnimUncomp[]    = { "_ZN12CAnimManager19UncompressAnimationEP19CAnimBlendHierarchy" };
+    const char* sAnimBlendH[]    = { "_ZN12CAnimManager14BlendAnimationEP7RpClumpP19CAnimBlendHierarchyif" };
+    const char* sAnimBlendId[]   = { "_ZN12CAnimManager14BlendAnimationEP7RpClump12AssocGroupId11AnimationIdf" };
+    const char* sAnimClumpInit[] = { "_Z29RpAnimBlendClumpIsInitializedP7RpClump" };
+    const char* sAnimGetAssoc[]  = { "_Z30RpAnimBlendClumpGetAssociationP7RpClumpPKc" };
+    const char* sAnimAddRef[]    = { "_ZN12CAnimManager15AddAnimBlockRefEi" };
+
+    gFnGetAnimBlock        = reinterpret_cast<FnGetAnimBlock>(cariSimbolPilih(handle, "AnimGetBlock", sAnimGetBlk, 1));
+    gFnGetAnimBlockIdx     = reinterpret_cast<FnGetAnimBlockIdx>(cariSimbolPilih(handle, "AnimGetBlockIdx", sAnimGetBlkIdx, 1));
+    gFnGetAnimFromBlock    = reinterpret_cast<FnGetAnimFromBlock>(cariSimbolPilih(handle, "AnimGetFromBlk", sAnimGetFrom, 1));
+    gFnUncompressAnim      = reinterpret_cast<FnUncompressAnim>(cariSimbolPilih(handle, "AnimUncompress", sAnimUncomp, 1));
+    gFnBlendAnimHier       = reinterpret_cast<FnBlendAnimHier>(cariSimbolPilih(handle, "AnimBlendHier", sAnimBlendH, 1));
+    gFnBlendAnimId         = reinterpret_cast<FnBlendAnimId>(cariSimbolPilih(handle, "AnimBlendId", sAnimBlendId, 1));
+    gFnRpAnimClumpIsInit   = reinterpret_cast<FnRpAnimClumpIsInit>(cariSimbolPilih(handle, "AnimClumpInit", sAnimClumpInit, 1));
+    gFnRpAnimClumpGetAssoc = reinterpret_cast<FnRpAnimClumpGetAssoc>(cariSimbolPilih(handle, "AnimGetAssoc", sAnimGetAssoc, 1));
+    gFnAddAnimBlockRef     = reinterpret_cast<FnAddAnimBlockRef>(cariSimbolPilih(handle, "AnimAddBlockRef", sAnimAddRef, 1));
+
                 
     
     
@@ -1071,19 +1110,154 @@ static bool apakahVtable(void* ent, std::uintptr_t ztvBase)
     std::uintptr_t vptr = *reinterpret_cast<std::uintptr_t*>(ent);
     return (vptr > ztvBase && vptr <= ztvBase + 0x40);
 }
-static void mainkanAnimJikaJalanKaki(void* cj, const char* namaAnim)
+static bool bacaMemAman(std::uintptr_t addr, void* outBuf, std::size_t len)
 {
-    if (cj == nullptr || namaAnim == nullptr) return;
+    if (addr == 0 || outBuf == nullptr || len == 0) return false;
+    int pfd[2] = { -1, -1 };
+    if (pipe(pfd) != 0) return false;
+    ssize_t w = write(pfd[1], reinterpret_cast<const void*>(addr), len);
+    bool ok = false;
+    if (w == static_cast<ssize_t>(len))
+    {
+        ssize_t r = read(pfd[0], outBuf, len);
+        ok = (r == static_cast<ssize_t>(len));
+    }
+    close(pfd[0]);
+    close(pfd[1]);
+    return ok;
+}
+
+static void logCekBlokAnim(const char* namaBlok, const char* namaAnim)
+{
+    if (gFnGetAnimBlock == nullptr) return;
+    int idx = (gFnGetAnimBlockIdx != nullptr) ? gFnGetAnimBlockIdx(namaBlok) : -1;
+    void* blk = gFnGetAnimBlock(namaBlok);
+
+    if (blk == nullptr)
+    {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "ANIM_BLK %s idx=%d ptr=NULL", namaBlok, idx);
+        tulisLogTombol(buf);
+        return;
+    }
+
+    unsigned char rawBlk[32] = {};
+    bool okBlk = bacaMemAman(reinterpret_cast<std::uintptr_t>(blk), rawBlk, sizeof(rawBlk));
+    if (okBlk)
+    {
+        char nm[17] = {};
+        for (int i = 0; i < 16; ++i)
+        {
+            unsigned char c = rawBlk[i];
+            if (c == 0) break;
+            nm[i] = (c >= 32 && c <= 126) ? static_cast<char>(c) : '.';
+        }
+        char hex[80] = {};
+        std::size_t pos = 0;
+        for (int i = 16; i < 32 && pos < sizeof(hex) - 4; ++i)
+        {
+            pos += static_cast<std::size_t>(
+                std::snprintf(hex + pos, sizeof(hex) - pos, "%02X ", rawBlk[i]));
+        }
+        char buf[220];
+        std::snprintf(buf, sizeof(buf), "ANIM_BLK %s idx=%d name='%s' +10: %s",
+                      namaBlok, idx, nm, hex);
+        tulisLogTombol(buf);
+    }
+
+    if (gFnGetAnimFromBlock == nullptr) return;
+    void* hier = gFnGetAnimFromBlock(namaAnim, blk);
+    if (hier == nullptr)
+    {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "ANIM_HIER %s/%s -> NULL", namaBlok, namaAnim);
+        tulisLogTombol(buf);
+        return;
+    }
+
+    unsigned char rawH[24] = {};
+    if (bacaMemAman(reinterpret_cast<std::uintptr_t>(hier), rawH, sizeof(rawH)))
+    {
+        char hex[96] = {};
+        std::size_t pos = 0;
+        for (int i = 0; i < 24 && pos < sizeof(hex) - 4; ++i)
+        {
+            pos += static_cast<std::size_t>(
+                std::snprintf(hex + pos, sizeof(hex) - pos, "%02X ", rawH[i]));
+        }
+        char buf[220];
+        std::snprintf(buf, sizeof(buf), "ANIM_HIER %s/%s ptr=0x%llX +00: %s",
+                      namaBlok, namaAnim,
+                      static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(hier)),
+                      hex);
+        tulisLogTombol(buf);
+    }
+}
+
+static void probeAnimSekali(void* cj)
+{
+    std::uintptr_t cjAddr = reinterpret_cast<std::uintptr_t>(cj);
+    char head[96];
+    std::snprintf(head, sizeof(head), "ANIM_PROBE cj=0x%llX",
+                  static_cast<unsigned long long>(cjAddr));
+    tulisLogTombol(head);
+
+    const std::size_t offsets[] = { 0x18, 0x20, 0x28, 0x30, 0x38 };
+    for (std::size_t k = 0; k < sizeof(offsets) / sizeof(offsets[0]); ++k)
+    {
+        std::uintptr_t p = 0;
+        if (!bacaMemAman(cjAddr + offsets[k], &p, sizeof(p))) continue;
+
+        unsigned char hdr[4] = {};
+        bool okHdr = bacaMemAman(p, hdr, sizeof(hdr));
+        if (!okHdr)
+        {
+            char buf[128];
+            std::snprintf(buf, sizeof(buf), "ANIM_PROBE +0x%02zX ptr=0x%llX (unreadable)",
+                          offsets[k], static_cast<unsigned long long>(p));
+            tulisLogTombol(buf);
+            continue;
+        }
+
+        int clumpInit = -1;
+        if (hdr[0] == 2 && hdr[1] == 0 &&
+            gFnRpAnimClumpIsInit != nullptr &&
+            (p & 7u) == 0 &&
+            (p & 0x00FFFFFFFFFFFFFFULL) > 0x10000ULL)
+        {
+            clumpInit = gFnRpAnimClumpIsInit(reinterpret_cast<void*>(p));
+        }
+
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "ANIM_PROBE +0x%02zX ptr=0x%llX hdr=%02X %02X %02X %02X init=%d",
+                      offsets[k], static_cast<unsigned long long>(p),
+                      hdr[0], hdr[1], hdr[2], hdr[3], clumpInit);
+        tulisLogTombol(buf);
+    }
+
+    logCekBlokAnim("ped", "JUMP_launch_R");
+    logCekBlokAnim("riot", "RIOT_ANGRY");
+    logCekBlokAnim("fight_c", "FightC_G");
+}
+
+static void mainkanAnimJikaJalanKaki(void* cj, const char* namaBlok, const char* namaAnim)
+{
+    if (cj == nullptr || namaBlok == nullptr || namaAnim == nullptr) return;
 
     void* veh = (gFnFindPlayerVehicle != nullptr)
         ? gFnFindPlayerVehicle(0, false)
         : nullptr;
-    if (veh != nullptr) return; // Berkendara: animasi di-skip total
+    if (veh != nullptr) return;
 
-    if (gFnSetAnimBlend == nullptr) return;
-    // Eksekusi aktual baru diaktifkan setelah hasil probe di log dipastikan [ADA]
+    if (!gSudahProbeAnim)
+    {
+        gSudahProbeAnim = true;
+        probeAnimSekali(cj);
+    }
 }
 
+            
 static void jalankanShunshin()
 {
     if (!gShunshin.aktif) return;
@@ -1141,6 +1315,8 @@ static void jalankanShunshin()
     // Jalan kaki (kabut dimatikan sementara)
     float tz = hitungZTanah(tx, ty, posAwal.z) + 0.35f;
     CVector posAkhir = { tx, ty, tz };
+                mainkanAnimJikaJalanKaki(cj, "ped", "JUMP_launch_R");
+                
     gFnTeleport(cj, posAkhir, 0);
 
     char logBuf[160];
