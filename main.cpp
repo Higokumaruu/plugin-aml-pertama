@@ -1945,7 +1945,7 @@ static void mulaiKaton(double sekarang)
     gKatonLangkah = 0;
     gKatonTotal = batasiInt(gKaton.jumlahLedakan, 1, 10);
     gKatonJarakAntar = batasiFloat(gKaton.jarakAntar, 1.5f, 10.0f);
-    gKatonWaktuBerikut = sekarang;
+    gKatonWaktuBerikut = sekarang + 0.35;
     gKatonAktifJalan = true;
     mainkanAnimJikaJalanKaki(cj, "fight_c", "FightC_G", 0.55, -6.0f);
     
