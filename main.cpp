@@ -1058,7 +1058,7 @@ static void muatSimbolJurus(void* handle)
     (void)cariSimbolPilih(handle, "Anim_RIOT_ANGRY", sAnimRiot, 1);
     (void)cariSimbolPilih(handle, "Anim_FightC_G", sAnimFight, 1);
     */
-    // dumpSimbolAnimGTASA();
+    dumpSimbolAnimGTASA();
 
     const char* sAnimGetBlk[]    = { "_ZN12CAnimManager17GetAnimationBlockEPKc" };
     const char* sAnimGetBlkIdx[] = { "_ZN12CAnimManager22GetAnimationBlockIndexEPKc" };
@@ -1229,17 +1229,32 @@ static bool bacaMemAman(std::uintptr_t addr, void* outBuf, std::size_t len)
         }
     }
 
-    // 4. Putar animasi (flags=0 -> full-body, tidak loop, tidak freeze)
-    constexpr int kFlagsAnim = 0;
-    constexpr float kBlendDelta = 4.0f;
+        // 4. Catat durasi asli dari hier+0x18 (float)
+    float durasi = 0.0f;
+    unsigned char rawDur[4] = {};
+    if (bacaMemAman(reinterpret_cast<std::uintptr_t>(hier) + 0x18, rawDur, 4))
+    {
+        std::memcpy(&durasi, rawDur, 4);
+    }
+
+    // 5. Putar animasi (0x10 = PARTIAL agar tidak langsung tertimpa idle, delta cepat)
+    constexpr int kFlagsAnim = 0x10;
+    constexpr float kBlendDelta = 12.0f;
     void* assoc = gFnBlendAnimHier(clump, hier, kFlagsAnim, kBlendDelta);
 
-    char buf[192];
-    std::snprintf(buf, sizeof(buf), "ANIM_PLAY %s/%s assoc=0x%llX flags=%d",
-                  namaBlok, namaAnim,
+    void* cekAssoc = (gFnRpAnimClumpGetAssoc != nullptr)
+        ? gFnRpAnimClumpGetAssoc(clump, namaAnim)
+        : nullptr;
+
+    char buf[220];
+    std::snprintf(buf, sizeof(buf),
+                  "ANIM_PLAY %s/%s dur=%.2fs assoc=0x%llX cek=0x%llX flags=0x%X delta=%.1f",
+                  namaBlok, namaAnim, durasi,
                   static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(assoc)),
-                  kFlagsAnim);
+                  static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(cekAssoc)),
+                  kFlagsAnim, kBlendDelta);
     tulisLogTombol(buf);
+
 }
           
 static void jalankanShunshin()
@@ -1299,9 +1314,9 @@ static void jalankanShunshin()
     // Jalan kaki (kabut dimatikan sementara)
     float tz = hitungZTanah(tx, ty, posAwal.z) + 0.35f;
     CVector posAkhir = { tx, ty, tz };
-                mainkanAnimJikaJalanKaki(cj, "ped", "JUMP_launch_R");
-                
     gFnTeleport(cj, posAkhir, 0);
+    mainkanAnimJikaJalanKaki(cj, "ped", "handsup");
+
 
     char logBuf[160];
     std::snprintf(logBuf, sizeof(logBuf),
