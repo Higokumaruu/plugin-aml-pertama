@@ -2140,6 +2140,28 @@ static void probeBlokStreaming()
     int numBlk = -1;
     if (pNumBlk != nullptr) bacaMemAman(reinterpret_cast<std::uintptr_t>(pNumBlk), &numBlk, sizeof(numBlk));
 
+    std::uint32_t reqOp[4] = {};
+    if (fnReqModel != nullptr && bacaMemAman(reinterpret_cast<std::uintptr_t>(fnReqModel), reqOp, sizeof(reqOp)))
+    {
+        char dBuf[160];
+        std::snprintf(dBuf, sizeof(dBuf),
+                      "STREAM_DIAG numBlk=%d infoBase=0x%llX req=%d load=%d reqOp=%08X,%08X,%08X,%08X",
+                      numBlk, static_cast<unsigned long long>(infoBase),
+                      (fnReqModel != nullptr) ? 1 : 0, (fnLoadAll != nullptr) ? 1 : 0,
+                      static_cast<unsigned>(reqOp[0]), static_cast<unsigned>(reqOp[1]),
+                      static_cast<unsigned>(reqOp[2]), static_cast<unsigned>(reqOp[3]));
+        tulisLogTombol(dBuf);
+    }
+    else
+    {
+        char dBuf[128];
+        std::snprintf(dBuf, sizeof(dBuf),
+                      "STREAM_DIAG numBlk=%d infoBase=0x%llX req=%d load=%d",
+                      numBlk, static_cast<unsigned long long>(infoBase),
+                      (fnReqModel != nullptr) ? 1 : 0, (fnLoadAll != nullptr) ? 1 : 0);
+        tulisLogTombol(dBuf);
+    }
+
     constexpr int kIfpBaseId = 25575;
     constexpr int kReqFlags  = 0x02 | 0x08 | 0x10; // GAME_REQUIRED | KEEP_IN_MEMORY | PRIORITY
 
@@ -2177,9 +2199,40 @@ static void probeBlokStreaming()
                                   static_cast<unsigned>(state));
                     tulisLogTombol(rqBuf);
                 }
+                else
+                {
+                    char hex[64] = {};
+                    int pos = 0;
+                    for (int b = 0; b < 20 && pos < static_cast<int>(sizeof(hex)) - 3; ++b)
+                        pos += std::snprintf(hex + pos, sizeof(hex) - pos, "%02X", raw[b]);
+                    char skBuf[224];
+                    std::snprintf(skBuf, sizeof(skBuf),
+                                  "STREAM_SKIP_ENTRY [%s] idx=%d modelId=%d cdSize=%u imgId=%u state=%u info20=%s",
+                                  target[i], idx, modelId, static_cast<unsigned>(cdSize),
+                                  static_cast<unsigned>(imgId), static_cast<unsigned>(state), hex);
+                    tulisLogTombol(skBuf);
+                }
+            }
+            else
+            {
+                char skBuf[128];
+                std::snprintf(skBuf, sizeof(skBuf),
+                              "STREAM_SKIP_READ [%s] modelId=%d entry=0x%llX",
+                              target[i], modelId, static_cast<unsigned long long>(entry));
+                tulisLogTombol(skBuf);
             }
         }
+        else if (i > 0 && (!adaLoaded || ld == 0))
+        {
+            char skBuf[192];
+            std::snprintf(skBuf, sizeof(skBuf),
+                          "STREAM_SKIP_COND [%s] idx=%d adaLoaded=%d ld=%d numBlk=%d infoBase=0x%llX",
+                          target[i], idx, adaLoaded ? 1 : 0, static_cast<int>(ld),
+                          numBlk, static_cast<unsigned long long>(infoBase));
+            tulisLogTombol(skBuf);
+        }
     }
+
 
     if (perluLoad && fnLoadAll != nullptr)
     {
