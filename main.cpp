@@ -2161,76 +2161,245 @@ static void probeBlokStreaming()
                       (fnReqModel != nullptr) ? 1 : 0, (fnLoadAll != nullptr) ? 1 : 0);
         tulisLogTombol(dBuf);
     }
-    // Diagnostik tambahan untuk limit adjuster (relokasi array / hook fungsi)
+    // Resolver universal: baca ms_aInfoForModel live (GOT) + cari base ID IFP dinamis
+    const char* infoSrc = "sym";
+    std::uintptr_t setDelAddr = ambilSym("_ZN10CStreaming19SetModelIsDeletableEi");
+    if (setDelAddr != 0)
     {
-        auto logInfo = [&](const char* lbl, int id) {
-            if (infoBase == 0) return;
-            unsigned char r[20] = {};
-            std::uintptr_t e = infoBase + static_cast<std::uintptr_t>(id) * 20u;
-            if (bacaMemAman(e, r, sizeof(r)))
+        std::uintptr_t cleanSetDel = setDelAddr & 0x00FFFFFFFFFFFFFFULL;
+        std::uint32_t op[4] = {};
+        if (bacaMemAman(cleanSetDel, op, sizeof(op)) &&
+            (op[0] & 0x9F000000u) == 0x90000000u &&
+            (op[1] & 0xFFC00000u) == 0xF9400000u)
+        {
+            std::uint32_t rd = op[0] & 0x1Fu;
+            std::uint32_t rn = (op[1] >> 5) & 0x1Fu;
+            if (rd == rn && rd != 31u)
             {
-                std::uint32_t cdSz = 0;
-                std::memcpy(&cdSz, r + 12, 4);
-                char b[160];
-                std::snprintf(b, sizeof(b),
-                              "DIAG_INFO [%s] id=%d cdSize=%u img=%u st=%u",
-                              lbl, id, static_cast<unsigned>(cdSz),
-                              static_cast<unsigned>(r[7]), static_cast<unsigned>(r[16]));
-                tulisLogTombol(b);
-            }
-        };
-        logInfo("m0", 0);
-        logInfo("m400", 400);
-        logInfo("m411", 411);
-        logInfo("ifp0", 25575);
-
-        auto logOp = [&](const char* nm, std::uintptr_t fn) {
-            if (fn == 0) return;
-            std::uintptr_t cleanFn = fn & 0x00FFFFFFFFFFFFFFULL;
-            std::uint32_t op[4] = {};
-            bacaMemAman(cleanFn, op, sizeof(op));
-            Dl_info di{};
-            const char* mod = (dladdr(reinterpret_cast<void*>(cleanFn), &di) && di.dli_fname) ? di.dli_fname : "?";
-            std::uintptr_t off = (di.dli_fbase) ? (cleanFn - reinterpret_cast<std::uintptr_t>(di.dli_fbase)) : 0;
-            char b[256];
-            std::snprintf(b, sizeof(b),
-                          "DIAG_FN [%s] 0x%llX (%s+0x%llX) op=%08X,%08X,%08X,%08X",
-                          nm, static_cast<unsigned long long>(fn), mod,
-                          static_cast<unsigned long long>(off),
-                          static_cast<unsigned>(op[0]), static_cast<unsigned>(op[1]),
-                          static_cast<unsigned>(op[2]), static_cast<unsigned>(op[3]));
-            tulisLogTombol(b);
-        };
-
-        auto followHop = [&](const char* nm, std::uintptr_t fn) {
-            std::uintptr_t cur = fn;
-            for (int h = 0; h < 3 && cur != 0; ++h)
-            {
-                char tag[24];
-                std::snprintf(tag, sizeof(tag), "%s_h%d", nm, h);
-                logOp(tag, cur);
-                std::uintptr_t cleanCur = cur & 0x00FFFFFFFFFFFFFFULL;
-                std::uint32_t op[4] = {};
-                if (!bacaMemAman(cleanCur, op, sizeof(op))) break;
-                if ((op[0] == 0x58000051u && op[1] == 0xD61F0220u) ||
-                    (op[0] == 0x58000050u && op[1] == 0xD61F0200u))
+                std::int64_t immlo = static_cast<std::int64_t>((op[0] >> 29) & 0x3u);
+                std::int64_t immhi = static_cast<std::int64_t>((op[0] >> 5) & 0x7FFFFu);
+                std::int64_t imm = (immhi << 2) | immlo;
+                if (imm & (1LL << 20)) imm -= (1LL << 21);
+                std::uintptr_t page = static_cast<std::uintptr_t>(
+                    static_cast<std::int64_t>(cleanSetDel & ~static_cast<std::uintptr_t>(0xFFFu)) + (imm << 12));
+                std::uintptr_t ldrOff = static_cast<std::uintptr_t>((op[1] >> 10) & 0xFFFu) * 8u;
+                std::uintptr_t ptrVal = 0;
+                if (bacaMemAman(page + ldrOff, &ptrVal, sizeof(ptrVal)))
                 {
-                    std::uintptr_t nxt = 0;
-                    std::memcpy(&nxt, &op[2], sizeof(nxt));
-                    cur = nxt;
+                    std::uintptr_t cleanPtr = ptrVal & 0x00FFFFFFFFFFFFFFULL;
+                    if (cleanPtr > 0x10000ULL && (cleanPtr & 3u) == 0u)
+                    {
+                        unsigned char r400[20] = {}, r411[20] = {};
+                        bool ok400 = bacaMemAman(cleanPtr + 400u * 20u, r400, 20);
+                        bool ok411 = bacaMemAman(cleanPtr + 411u * 20u, r411, 20);
+                        std::uint32_t cd400 = 0, cd411 = 0;
+                        if (ok400) std::memcpy(&cd400, r400 + 12, 4);
+                        if (ok411) std::memcpy(&cd411, r411 + 12, 4);
+                        if ((ok400 && cd400 > 0 && cd400 < 50000u && r400[7] < 16u && r400[16] <= 4u) ||
+                            (ok411 && cd411 > 0 && cd411 < 50000u && r411[7] < 16u && r411[16] <= 4u))
+                        {
+                            infoBase = cleanPtr;
+                            infoSrc = "got";
+                        }
+                    }
                 }
-                else break;
             }
-        };
-
-        followHop("req", reinterpret_cast<std::uintptr_t>(fnReqModel));
-        logOp("loadAll", reinterpret_cast<std::uintptr_t>(fnLoadAll));
-        logOp("rmModel", ambilSym("_ZN10CStreaming11RemoveModelEi"));
-        logOp("setDel",  ambilSym("_ZN10CStreaming19SetModelIsDeletableEi"));
-        logOp("areAnim", ambilSym("_ZN10CStreaming29AreAnimsUsedByRequestedModelsEi"));
+        }
     }
 
-    constexpr int kIfpBaseId = 25575;
+    int iPed = (fnGetBlkIdx != nullptr) ? fnGetBlkIdx("ped") : -1;
+    int iBom = (fnGetBlkIdx != nullptr) ? fnGetBlkIdx("bomber") : -1;
+    int iFtc = (fnGetBlkIdx != nullptr) ? fnGetBlkIdx("fight_c") : -1;
+    int iRio = (fnGetBlkIdx != nullptr) ? fnGetBlkIdx("riot") : -1;
+
+    int scanBlk = (numBlk > 0) ? ((numBlk <= 512) ? numBlk : 512) : 160;
+    if (iBom >= scanBlk) scanBlk = iBom + 1;
+    if (iFtc >= scanBlk) scanBlk = iFtc + 1;
+    if (iRio >= scanBlk) scanBlk = iRio + 1;
+    if (scanBlk > 512) scanBlk = 512;
+
+    static unsigned char blkLoaded[512];
+    bool blkStrideOk = false;
+    if (fnGetBlk != nullptr && iPed == 0 && iBom > 0 && iFtc > 0 && iRio > 0)
+    {
+        std::uintptr_t pPed = reinterpret_cast<std::uintptr_t>(fnGetBlk("ped")) & 0x00FFFFFFFFFFFFFFULL;
+        std::uintptr_t pBom = reinterpret_cast<std::uintptr_t>(fnGetBlk("bomber")) & 0x00FFFFFFFFFFFFFFULL;
+        std::uintptr_t pFtc = reinterpret_cast<std::uintptr_t>(fnGetBlk("fight_c")) & 0x00FFFFFFFFFFFFFFULL;
+        std::uintptr_t pRio = reinterpret_cast<std::uintptr_t>(fnGetBlk("riot")) & 0x00FFFFFFFFFFFFFFULL;
+        if (pPed != 0 && pBom > pPed && pFtc > pPed && pRio > pPed &&
+            (pBom - pPed) == static_cast<std::uintptr_t>(iBom) * 32u &&
+            (pFtc - pPed) == static_cast<std::uintptr_t>(iFtc) * 32u &&
+            (pRio - pPed) == static_cast<std::uintptr_t>(iRio) * 32u)
+        {
+            blkStrideOk = true;
+            for (int k = 0; k < scanBlk; ++k)
+            {
+                unsigned char ld = 0;
+                blkLoaded[k] = bacaMemAman(pPed + static_cast<std::uintptr_t>(k) * 32u + 0x10u, &ld, 1)
+                    ? static_cast<unsigned char>(ld ? 1 : 0) : 255u;
+            }
+        }
+    }
+
+    int bestBase = -1, bestScore = -1, secondScore = -1;
+    int bestNz = 0, bestLm = 0, bestMm = 0, bestExCd = 0, bestPed0 = 0, bestPrev = 0;
+
+    auto evalBase = [&](const unsigned char* basePtr,
+                        int* outNz, int* outLm, int* outMm,
+                        int* outExCd, int* outPed0, int* outPrev) -> int {
+        const unsigned char* eB = basePtr + static_cast<std::size_t>(iBom) * 20u;
+        const unsigned char* eF = basePtr + static_cast<std::size_t>(iFtc) * 20u;
+        const unsigned char* eR = basePtr + static_cast<std::size_t>(iRio) * 20u;
+        std::uint32_t cdB = 0, cdF = 0, cdR = 0;
+        std::memcpy(&cdB, eB + 12, 4);
+        std::memcpy(&cdF, eF + 12, 4);
+        std::memcpy(&cdR, eR + 12, 4);
+        if (cdB == 0 || cdB >= 50000u || eB[7] >= 16u || eB[16] > 4u) return -1;
+        if (cdF == 0 || cdF >= 50000u || eF[7] >= 16u || eF[16] > 4u) return -1;
+        if (cdR == 0 || cdR >= 50000u || eR[7] >= 16u || eR[16] > 4u) return -1;
+        if (eB[7] != eF[7] || eF[7] != eR[7]) return -1;
+        unsigned char tImg = eB[7];
+
+        int nonzero = 0, loadedMatch = 0, mismatch = 0;
+        for (int k = 1; k < scanBlk; ++k)
+        {
+            const unsigned char* ek = basePtr + static_cast<std::size_t>(k) * 20u;
+            std::uint32_t cdk = 0;
+            std::memcpy(&cdk, ek + 12, 4);
+            if (cdk > 0 && cdk < 50000u && ek[7] == tImg && ek[16] <= 4u) ++nonzero;
+            if (blkStrideOk && blkLoaded[k] <= 1u)
+            {
+                bool infoLoaded = (ek[16] == 1);
+                bool animLoaded = (blkLoaded[k] == 1);
+                if (infoLoaded != animLoaded) ++mismatch;
+                else if (animLoaded) ++loadedMatch;
+            }
+        }
+        int minNonzero = (scanBlk > 4) ? ((scanBlk * 3) / 4) : 1;
+        if (nonzero < minNonzero || mismatch > 2) return -1;
+
+        int exactCd = ((cdB == 13u) ? 1 : 0) + ((cdF == 43u) ? 1 : 0) + ((cdR == 33u) ? 1 : 0);
+        std::uint32_t cdPed = 0;
+        if (iPed >= 0) std::memcpy(&cdPed, basePtr + static_cast<std::size_t>(iPed) * 20u + 12, 4);
+        int pedCd0 = (iPed >= 0 && cdPed == 0) ? 1 : 0;
+
+        const unsigned char* ePrev = basePtr - 20u;
+        std::uint32_t cdPrev = 0;
+        std::memcpy(&cdPrev, ePrev + 12, 4);
+        int prevDiff = (cdPrev == 0 || ePrev[7] != tImg) ? 1 : 0;
+
+        *outNz = nonzero;
+        *outLm = loadedMatch;
+        *outMm = mismatch;
+        *outExCd = exactCd;
+        *outPed0 = pedCd0;
+        *outPrev = prevDiff;
+        return exactCd * 1000 + loadedMatch * 25 + nonzero * 2 + pedCd0 * 20 + prevDiff * 15 - mismatch * 100;
+    };
+
+    if (infoBase != 0 && iBom >= 0 && iFtc >= 0 && iRio >= 0 &&
+        iBom < scanBlk && iFtc < scanBlk && iRio < scanBlk)
+    {
+        constexpr int kScanStart = 25000;
+        constexpr int kMaxScan   = 20000;
+        constexpr int kChunk     = 256;
+        constexpr int kWinCap    = 1024;
+        static unsigned char win[kWinCap * 20u];
+
+        int curWinId = kScanStart;
+        int winLen = 0;
+        bool eof = false;
+
+        while (!eof && curWinId < kScanStart + kMaxScan)
+        {
+            while (winLen < kWinCap && curWinId + winLen < kScanStart + kMaxScan && !eof)
+            {
+                int toRead = kWinCap - winLen;
+                if (toRead > kChunk) toRead = kChunk;
+                int remainScan = (kScanStart + kMaxScan) - (curWinId + winLen);
+                if (toRead > remainScan) toRead = remainScan;
+                std::uintptr_t addr = infoBase + static_cast<std::uintptr_t>(curWinId + winLen) * 20u;
+                unsigned char* dst = win + static_cast<std::size_t>(winLen) * 20u;
+                if (bacaMemAman(addr, dst, static_cast<std::size_t>(toRead) * 20u))
+                {
+                    winLen += toRead;
+                }
+                else
+                {
+                    for (int s = 0; s < toRead; ++s)
+                    {
+                        if (!bacaMemAman(addr + static_cast<std::size_t>(s) * 20u,
+                                         dst + static_cast<std::size_t>(s) * 20u, 20u))
+                        {
+                            eof = true;
+                            break;
+                        }
+                        ++winLen;
+                    }
+                    if (!eof) eof = true;
+                }
+            }
+
+            int maxOff = winLen - scanBlk;
+            for (int off = 1; off <= maxOff; ++off)
+            {
+                int nz = 0, lm = 0, mm = 0, exCd = 0, ped0 = 0, prev = 0;
+                int sc = evalBase(win + static_cast<std::size_t>(off) * 20u,
+                                  &nz, &lm, &mm, &exCd, &ped0, &prev);
+                if (sc >= 0)
+                {
+                    if (sc > bestScore)
+                    {
+                        secondScore = bestScore;
+                        bestScore = sc;
+                        bestBase = curWinId + off;
+                        bestNz = nz;
+                        bestLm = lm;
+                        bestMm = mm;
+                        bestExCd = exCd;
+                        bestPed0 = ped0;
+                        bestPrev = prev;
+                    }
+                    else if (sc > secondScore)
+                    {
+                        secondScore = sc;
+                    }
+                }
+            }
+
+            if (eof || curWinId + winLen >= kScanStart + kMaxScan) break;
+            int keep = scanBlk;
+            if (winLen <= keep) break;
+            int drop = winLen - keep;
+            std::memmove(win, win + static_cast<std::size_t>(drop) * 20u,
+                         static_cast<std::size_t>(keep) * 20u);
+            curWinId += drop;
+            winLen = keep;
+        }
+    }
+
+    char resBuf[256];
+    std::snprintf(resBuf, sizeof(resBuf),
+                  "IFP_BASE_RESOLVE src=%s info=0x%llX base=%d score=%d second=%d nz=%d/%d lm=%d mm=%d exCd=%d ped0=%d prev=%d",
+              infoSrc, static_cast<unsigned long long>(infoBase),
+                  bestBase, bestScore, secondScore,
+                  bestNz, scanBlk - 1, bestLm, bestMm, bestExCd, bestPed0, bestPrev);
+    tulisLogTombol(resBuf);
+
+    int kIfpBaseId = -1;
+    bool baseOk = (bestBase > 0) &&
+                  ((bestExCd == 3 && bestMm <= 1) ||
+                   (bestScore >= scanBlk && bestScore > secondScore));
+    if (baseOk)
+    {
+        kIfpBaseId = bestBase;
+    }
+    else
+    {
+        tulisLogTombol("IFP_BASE_FAIL: tidak cukup yakin, skip RequestModel demi aman.");
+        infoBase = 0;
+    }
+
     constexpr int kReqFlags  = 0x02 | 0x08 | 0x10; // GAME_REQUIRED | KEEP_IN_MEMORY | PRIORITY
 
     const char* target[] = { "ped", "riot", "fight_c", "bomber" };
