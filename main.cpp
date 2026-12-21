@@ -232,6 +232,8 @@ static void tulisBagianTombol(FILE* f)
     std::fprintf(f, "PosY_KTN=%d\n", gTombol.posY[2]);
 }
 
+static void buatConfigBawaan(const std::string& pathIni);
+
 static void simpanConfigKeIni()
 {
     if (gPathIni.empty()) return;
@@ -804,6 +806,7 @@ static KotakTombol gKotakSNR;
 static KotakTombol gKotakKTN;
 
 static double gWaktuHitTombol[3] = { -100.0, -100.0, -100.0 };
+static double gWaktuTouchTombol[3] = { -100.0, -100.0, -100.0 };
 // Sesuaikan nilai cooldown multi-touch (detik) dengan CD masing-masing jurus
 static double ambilCooldownJutsu(int idx)
 {
@@ -1037,6 +1040,7 @@ static int scanSimbolAnimCallback(struct dl_phdr_info* info, size_t, void*)
     }
 
     int dicetak = 0;
+    int dicetakTouch = 0;
     for (std::uint32_t i = 0; i < jmlSym; ++i)
     {
         std::uintptr_t entry = symtabAddr + static_cast<std::uintptr_t>(i) * sizeof(ElfW(Sym));
@@ -1082,10 +1086,24 @@ static int scanSimbolAnimCallback(struct dl_phdr_info* info, size_t, void*)
             }
         }
 
+        bool isTouch =
+            (std::strstr(nama, "TouchInterface") != nullptr) ||
+            (std::strstr(nama, "OS_Pointer") != nullptr) ||
+            (std::strstr(nama, "Widget") != nullptr && std::strstr(nama, "Touch") != nullptr);
+
+        if (isTouch && dicetakTouch < 250)
+        {
+            char buf[320];
+            std::snprintf(buf, sizeof(buf), "TOUCH_SYM [t=%u] %s",
+                          static_cast<unsigned>(sym.st_info & 0x0Fu), nama);
+            tulisLogTombol(buf);
+            ++dicetakTouch;
+        }
+
     }
 
-    char ringkas[96];
-    std::snprintf(ringkas, sizeof(ringkas), "ANIM_SYM SELESAI: total=%u dicetak=%d", jmlSym, dicetak);
+    char ringkas[128];
+    std::snprintf(ringkas, sizeof(ringkas), "ANIM_SYM SELESAI: total=%u dicetak=%d touch=%d", jmlSym, dicetak, dicetakTouch);
     tulisLogTombol(ringkas);
     return 1;
 }
@@ -1506,28 +1524,26 @@ static void prosesProbeTouch(double sekarang)
                 ++gTouchLogCount;
             }
 
-            if (dalamKotak(pos.x, pos.y, gKotakSHN))
+            int hitIdx = -1;
+            if (dalamKotak(pos.x, pos.y, gKotakSHN))      hitIdx = 0;
+            else if (dalamKotak(pos.x, pos.y, gKotakSNR)) hitIdx = 1;
+            else if (dalamKotak(pos.x, pos.y, gKotakKTN)) hitIdx = 2;
+
+            if (hitIdx >= 0)
             {
-                if (sekarang - gWaktuHitTombol[0] >= kCooldownTombol[0])
+                double cd = ambilCooldownJutsu(hitIdx);
+                double jedaMin = (cd > 0.06) ? cd : 0.06;
+                if (sekarang >= gCooldownSampai[hitIdx] &&
+                    sekarang - gWaktuTouchTombol[hitIdx] >= jedaMin)
                 {
-                    tulisLogTombol("TOUCH_HIT: SHN (multi-touch)");
-                    gMintaShunshin.store(true);
-                }
-            }
-            else if (dalamKotak(pos.x, pos.y, gKotakSNR))
-            {
-                if (sekarang - gWaktuHitTombol[1] >= kCooldownTombol[1])
-                {
-                    tulisLogTombol("TOUCH_HIT: SNR (multi-touch)");
-                    gMintaShinra.store(true);
-                }
-            }
-            else if (dalamKotak(pos.x, pos.y, gKotakKTN))
-            {
-                if (sekarang - gWaktuHitTombol[2] >= kCooldownTombol[2])
-                {
-                    tulisLogTombol("TOUCH_HIT: KTN (multi-touch)");
-                    gMintaKaton.store(true);
+                    gWaktuTouchTombol[hitIdx] = sekarang;
+                    gCooldownSampai[hitIdx] = sekarang + cd;
+                    ++gJumlahKetuk[hitIdx];
+                    if (gBisaDoVibro) aml->DoVibro(25);
+
+                    if (hitIdx == 0)      { tulisLogTombol("TOUCH_HIT: SHN (multi-touch)"); gMintaShunshin.store(true); }
+                    else if (hitIdx == 1) { tulisLogTombol("TOUCH_HIT: SNR (multi-touch)"); gMintaShinra.store(true); }
+                    else if (hitIdx == 2) { tulisLogTombol("TOUCH_HIT: KTN (multi-touch)"); gMintaKaton.store(true); }
                 }
             }
         }
@@ -2106,7 +2122,7 @@ static void pollTombolDiUI(void* /*data*/)
 
         // Hitung & perbarui tampilan cooldown hanya saat angka detiknya berubah
         double sisa = gCooldownSampai[i] - sekarang;
-        int detikTampil = (sisa > 0.0) ? static_cast<int>(std::ceil(sisa)) : 0;
+        int detikTampil = (sisa >= 0.5) ? static_cast<int>(std::ceil(sisa)) : 0;
         if (detikTampil != gDetikTerakhir[i])
         {
             gDetikTerakhir[i] = detikTampil;
@@ -2598,17 +2614,17 @@ static void probeBlokStreaming()
 
             double sekarang = waktuSekarangDetik();
 
-    if (gMintaShunshin.exchange(false) && (sekarang - gWaktuHitTombol[0] >= 0.35))
+    if (gMintaShunshin.exchange(false) && (sekarang - gWaktuHitTombol[0] >= 0.06))
     {
         gWaktuHitTombol[0] = sekarang;
         jalankanShunshin();
     }
-    if (gMintaShinra.exchange(false) && (sekarang - gWaktuHitTombol[1] >= 0.35))
+    if (gMintaShinra.exchange(false) && (sekarang - gWaktuHitTombol[1] >= 0.06))
     {
         gWaktuHitTombol[1] = sekarang;
         jalankanShinra();
     }
-    if (gMintaKaton.exchange(false) && (sekarang - gWaktuHitTombol[2] >= 0.35))
+    if (gMintaKaton.exchange(false) && (sekarang - gWaktuHitTombol[2] >= 0.06))
     {
         gWaktuHitTombol[2] = sekarang;
         mulaiKaton(sekarang);
@@ -2735,12 +2751,12 @@ extern "C" void OnModLoad()
     std::string folderConfig(rawPath);
     if (folderConfig.back() != '/') folderConfig += '/';
 
-    std::string pathIni = folderConfig + "JutsuPack.ini";
+    gPathIni = folderConfig + "JutsuPack.ini";
     std::string pathStatus = folderConfig + "JutsuPack_status.txt";
     gPathLogTombol = folderConfig + "JutsuPack_tombol_log.txt";
 
     tulisLogTombol("=== LOG TOMBOL JUTSU PACK v0.2 ===", true);
-    muatConfig(pathIni);
+    muatConfig(gPathIni);
     tulisLogStatus(pathStatus);
         cekSemuaSlotAML();
     
