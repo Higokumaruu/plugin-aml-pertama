@@ -805,7 +805,13 @@ static KotakTombol gKotakKTN;
 
 static double gWaktuHitTombol[3] = { -100.0, -100.0, -100.0 };
 // Sesuaikan nilai cooldown multi-touch (detik) dengan CD masing-masing jurus
-static constexpr double kCooldownTombol[3] = { 3.0, 3.0, 3.0 }; // SHN, SNR, KTN
+static double ambilCooldownJutsu(int idx)
+{
+    if (idx == 0) return static_cast<double>(gShunshin.cooldown);
+    if (idx == 1) return static_cast<double>(gShinra.cooldown);
+    if (idx == 2) return static_cast<double>(gKaton.cooldown);
+    return 0.0;
+}
 
 static void setKotakTombol(KotakTombol& k, float x1, float y1, float x2, float y2, float padPx)
 {
