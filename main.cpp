@@ -2161,6 +2161,74 @@ static void probeBlokStreaming()
                       (fnReqModel != nullptr) ? 1 : 0, (fnLoadAll != nullptr) ? 1 : 0);
         tulisLogTombol(dBuf);
     }
+    // Diagnostik tambahan untuk limit adjuster (relokasi array / hook fungsi)
+    {
+        auto logInfo = [&](const char* lbl, int id) {
+            if (infoBase == 0) return;
+            unsigned char r[20] = {};
+            std::uintptr_t e = infoBase + static_cast<std::uintptr_t>(id) * 20u;
+            if (bacaMemAman(e, r, sizeof(r)))
+            {
+                std::uint32_t cdSz = 0;
+                std::memcpy(&cdSz, r + 12, 4);
+                char b[160];
+                std::snprintf(b, sizeof(b),
+                              "DIAG_INFO [%s] id=%d cdSize=%u img=%u st=%u",
+                              lbl, id, static_cast<unsigned>(cdSz),
+                              static_cast<unsigned>(r[7]), static_cast<unsigned>(r[16]));
+                tulisLogTombol(b);
+            }
+        };
+        logInfo("m0", 0);
+        logInfo("m400", 400);
+        logInfo("m411", 411);
+        logInfo("ifp0", 25575);
+
+        auto logOp = [&](const char* nm, std::uintptr_t fn) {
+            if (fn == 0) return;
+            std::uintptr_t cleanFn = fn & 0x00FFFFFFFFFFFFFFULL;
+            std::uint32_t op[4] = {};
+            bacaMemAman(cleanFn, op, sizeof(op));
+            Dl_info di{};
+            const char* mod = (dladdr(reinterpret_cast<void*>(cleanFn), &di) && di.dli_fname) ? di.dli_fname : "?";
+            std::uintptr_t off = (di.dli_fbase) ? (cleanFn - reinterpret_cast<std::uintptr_t>(di.dli_fbase)) : 0;
+            char b[256];
+            std::snprintf(b, sizeof(b),
+                          "DIAG_FN [%s] 0x%llX (%s+0x%llX) op=%08X,%08X,%08X,%08X",
+                          nm, static_cast<unsigned long long>(fn), mod,
+                          static_cast<unsigned long long>(off),
+                          static_cast<unsigned>(op[0]), static_cast<unsigned>(op[1]),
+                          static_cast<unsigned>(op[2]), static_cast<unsigned>(op[3]));
+            tulisLogTombol(b);
+        };
+
+        auto followHop = [&](const char* nm, std::uintptr_t fn) {
+            std::uintptr_t cur = fn;
+            for (int h = 0; h < 3 && cur != 0; ++h)
+            {
+                char tag[24];
+                std::snprintf(tag, sizeof(tag), "%s_h%d", nm, h);
+                logOp(tag, cur);
+                std::uintptr_t cleanCur = cur & 0x00FFFFFFFFFFFFFFULL;
+                std::uint32_t op[4] = {};
+                if (!bacaMemAman(cleanCur, op, sizeof(op))) break;
+                if ((op[0] == 0x58000051u && op[1] == 0xD61F0220u) ||
+                    (op[0] == 0x58000050u && op[1] == 0xD61F0200u))
+                {
+                    std::uintptr_t nxt = 0;
+                    std::memcpy(&nxt, &op[2], sizeof(nxt));
+                    cur = nxt;
+                }
+                else break;
+            }
+        };
+
+        followHop("req", reinterpret_cast<std::uintptr_t>(fnReqModel));
+        logOp("loadAll", reinterpret_cast<std::uintptr_t>(fnLoadAll));
+        logOp("rmModel", ambilSym("_ZN10CStreaming11RemoveModelEi"));
+        logOp("setDel",  ambilSym("_ZN10CStreaming19SetModelIsDeletableEi"));
+        logOp("areAnim", ambilSym("_ZN10CStreaming29AreAnimsUsedByRequestedModelsEi"));
+    }
 
     constexpr int kIfpBaseId = 25575;
     constexpr int kReqFlags  = 0x02 | 0x08 | 0x10; // GAME_REQUIRED | KEEP_IN_MEMORY | PRIORITY
