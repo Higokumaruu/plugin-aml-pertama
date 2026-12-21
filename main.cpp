@@ -71,6 +71,9 @@ struct PengaturanTombol
     int posisiAtasPersen = 38;
     int jarakAntar = 8;
     bool susunanVertikal = true;
+    bool modeGeser = false;
+    int posX[3] = { -1, -1, -1 };
+    int posY[3] = { -1, -1, -1 };
 };
 
 static PengaturanUmum gUmum;
@@ -79,6 +82,7 @@ static PengaturanShinra gShinra;
 static PengaturanKaton gKaton;
 static PengaturanTombol gTombol;
 
+static std::string gPathIni;
 static std::string gPathLogTombol;
 
 // =======================================================
@@ -219,6 +223,19 @@ static void tulisBagianTombol(FILE* f)
     std::fprintf(f, "PosisiAtasPersen=%d\n", gTombol.posisiAtasPersen);
     std::fprintf(f, "JarakAntar=%d\n", gTombol.jarakAntar);
     std::fprintf(f, "Susunan=%s\n", gTombol.susunanVertikal ? "Vertikal" : "Horizontal");
+    std::fprintf(f, "ModeGeser=%d\n", gTombol.modeGeser ? 1 : 0);
+    std::fprintf(f, "PosX_SHN=%d\n", gTombol.posX[0]);
+    std::fprintf(f, "PosY_SHN=%d\n", gTombol.posY[0]);
+    std::fprintf(f, "PosX_SNR=%d\n", gTombol.posX[1]);
+    std::fprintf(f, "PosY_SNR=%d\n", gTombol.posY[1]);
+    std::fprintf(f, "PosX_KTN=%d\n", gTombol.posX[2]);
+    std::fprintf(f, "PosY_KTN=%d\n", gTombol.posY[2]);
+}
+
+static void simpanConfigKeIni()
+{
+    if (gPathIni.empty()) return;
+    buatConfigBawaan(gPathIni);
 }
 
 static void buatConfigBawaan(const std::string& pathIni)
@@ -280,21 +297,21 @@ static void muatConfig(const std::string& pathIni)
         {
             if (kunci == "Aktif") gShunshin.aktif = (std::atoi(nilai.c_str()) != 0);
             else if (kunci == "Jarak") gShunshin.jarak = static_cast<float>(std::atof(nilai.c_str()));
-            else if (kunci == "Cooldown") gShunshin.cooldown = batasiFloat(static_cast<float>(std::atof(nilai.c_str())), 0.5f, 60.0f);
+            else if (kunci == "Cooldown") gShunshin.cooldown = batasiFloat(static_cast<float>(std::atof(nilai.c_str())), 0.0f, 60.0f);
         }
         else if (bagianAktif == "ShinraTensei")
         {
             if (kunci == "Aktif") gShinra.aktif = (std::atoi(nilai.c_str()) != 0);
             else if (kunci == "Radius") gShinra.radius = static_cast<float>(std::atof(nilai.c_str()));
             else if (kunci == "Kekuatan") gShinra.kekuatan = static_cast<float>(std::atof(nilai.c_str()));
-            else if (kunci == "Cooldown") gShinra.cooldown = batasiFloat(static_cast<float>(std::atof(nilai.c_str())), 0.5f, 60.0f);
+            else if (kunci == "Cooldown") gShinra.cooldown = batasiFloat(static_cast<float>(std::atof(nilai.c_str())), 0.0f, 60.0f);
         }
         else if (bagianAktif == "Katon")
         {
             if (kunci == "Aktif") gKaton.aktif = (std::atoi(nilai.c_str()) != 0);
             else if (kunci == "JumlahLedakan") gKaton.jumlahLedakan = std::atoi(nilai.c_str());
             else if (kunci == "JarakAntar") gKaton.jarakAntar = static_cast<float>(std::atof(nilai.c_str()));
-            else if (kunci == "Cooldown") gKaton.cooldown = batasiFloat(static_cast<float>(std::atof(nilai.c_str())), 0.5f, 60.0f);
+            else if (kunci == "Cooldown") gKaton.cooldown = batasiFloat(static_cast<float>(std::atof(nilai.c_str())), 0.0f, 60.0f);
         }
         else if (bagianAktif == "Tombol")
         {
@@ -304,6 +321,13 @@ static void muatConfig(const std::string& pathIni)
             else if (kunci == "PosisiAtasPersen") gTombol.posisiAtasPersen = batasiInt(std::atoi(nilai.c_str()), 0, 85);
             else if (kunci == "JarakAntar") gTombol.jarakAntar = batasiInt(std::atoi(nilai.c_str()), 0, 40);
             else if (kunci == "Susunan") gTombol.susunanVertikal = (strcasecmp(nilai.c_str(), "Horizontal") != 0);
+            else if (kunci == "ModeGeser") gTombol.modeGeser = (std::atoi(nilai.c_str()) != 0);
+            else if (kunci == "PosX_SHN") gTombol.posX[0] = std::atoi(nilai.c_str());
+            else if (kunci == "PosY_SHN") gTombol.posY[0] = std::atoi(nilai.c_str());
+            else if (kunci == "PosX_SNR") gTombol.posX[1] = std::atoi(nilai.c_str());
+            else if (kunci == "PosY_SNR") gTombol.posY[1] = std::atoi(nilai.c_str());
+            else if (kunci == "PosX_KTN") gTombol.posX[2] = std::atoi(nilai.c_str());
+            else if (kunci == "PosY_KTN") gTombol.posY[2] = std::atoi(nilai.c_str());
         }
     }
 
