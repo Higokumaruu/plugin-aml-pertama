@@ -1059,6 +1059,8 @@ using FnGenerateDamageEvent = void (*)(void*, void*, int, int, int, int);
 using FnAddExplosion      = bool (*)(void*, void*, int, CVector, std::uint32_t, std::uint8_t, float, std::uint8_t);
 using FnGetBoundCentre    = void (*)(void*, CVector*);
 using FnApplyTurnForce    = void (*)(void*, CVector, CVector);
+using FnSwitchVehPhysics  = void (*)(void*);
+using FnAddToMovingList   = void (*)(void*);
 
 static std::atomic<bool> gMintaShunshin(false);
 static std::atomic<bool> gMintaShinra(false);
@@ -1203,6 +1205,8 @@ static double         gShinraFxWaktuHapus = 0.0;
 
 static FnGetBoundCentre    gFnGetBoundCentre    = nullptr;
 static FnApplyTurnForce    gFnApplyTurnForce    = nullptr;
+static FnSwitchVehPhysics  gFnSwitchVehPhysics  = nullptr;
+static FnAddToMovingList   gFnAddToMovingList   = nullptr;
 static std::uintptr_t      gZtvTrain            = 0;
 
 
@@ -1420,6 +1424,8 @@ static int scanSimbolAnimCallback(struct dl_phdr_info* info, size_t, void*)
         bool isTouch =
             (std::strstr(nama, "TouchInterface") != nullptr) ||
             (std::strstr(nama, "OS_Pointer") != nullptr) ||
+            (std::strstr(nama, "SwitchVehicleToRealPhysics") != nullptr) ||
+            (std::strstr(nama, "AddToMovingList") != nullptr) ||
             (std::strstr(nama, "Widget") != nullptr && std::strstr(nama, "Touch") != nullptr);
 
         if (isTouch && dicetakTouch < 250)
@@ -1500,6 +1506,10 @@ static void muatSimbolJurus(void* handle)
     gFnGetBoundCentre = reinterpret_cast<FnGetBoundCentre>(cariSimbolPilih(handle, "GetBoundCentre", sBoundC, 2));
     (void)cariSimbolPilih(handle, "gFireManager(probe)", sFireMan, 1);
     gFnApplyTurnForce = reinterpret_cast<FnApplyTurnForce>(cariSimbolPilih(handle, "ApplyTurnForce", sTurnF, 1));
+    const char* sSwitchVeh[] = { "_ZN8CCarCtrl26SwitchVehicleToRealPhysicsEP8CVehicle" };
+    const char* sMoveList[]  = { "_ZN9CPhysical15AddToMovingListEv" };
+    gFnSwitchVehPhysics = reinterpret_cast<FnSwitchVehPhysics>(cariSimbolPilih(handle, "SwitchVehPhysics", sSwitchVeh, 1));
+    gFnAddToMovingList  = reinterpret_cast<FnAddToMovingList>(cariSimbolPilih(handle, "AddToMovingList", sMoveList, 1));
     const char* sZtvTrain[] = { "_ZTV6CTrain" };
     gZtvTrain = cariSimbolPilih(handle, "ZTV_CTrain", sZtvTrain, 1);
         // Probe kontrol FX cepat-hilang, teleport, & tipe kendaraan
@@ -2308,7 +2318,8 @@ int totalTitikFx = 0;
             ++kenaPed;
         }
 
-        // 2) Kendaraan (bVehicles=true) -> dorong kuat + torsi putar, KECUALI kereta (CTrain)
+        // 2) Kendaraan (bVehicles=true) -> lepas dari rel traffic (STATUS_DRIVING -> STATUS_PHYSICS),
+        //    angkat roda dari aspal (Z lebih kuat agar rem/handbrake tidak menahan), lalu dorong + torsi putar
         void* daftarVeh[48] = {};
         short jumlahVeh = 0;
         gFnFindObjectsInRange(&posAwal, radius, false, &jumlahVeh, 48, daftarVeh, false, true, false, false, false);
@@ -2324,6 +2335,12 @@ int totalTitikFx = 0;
                 continue;
             }
 
+            // Bebaskan kendaraan traffic yang sedang berjalan atau baru ngerem dari mode rel (CCarCtrl)
+            if (gFnSwitchVehPhysics != nullptr)
+                gFnSwitchVehPhysics(ent);
+            if (gFnAddToMovingList != nullptr)
+                gFnAddToMovingList(ent);
+
             float ax = 0.0f, ay = 0.0f, jarak = 0.0f;
             float sudutFb = (2.0f * kPi * static_cast<float>(i)) /
                 static_cast<float>(jumlahVeh > 0 ? jumlahVeh : 1);
@@ -2334,13 +2351,13 @@ int totalTitikFx = 0;
 
             if (gFnApplyMoveForce != nullptr)
             {
-                float kVeh = kekuatan * 42.0f * skalaJarak;
-                CVector gaya = { ax * kVeh, ay * kVeh, kekuatan * 22.0f * skalaJarak };
+                float kVeh = kekuatan * 46.0f * skalaJarak;
+                CVector gaya = { ax * kVeh, ay * kVeh, kekuatan * 38.0f * skalaJarak };
                 gFnApplyMoveForce(ent, gaya);
 
                 if (gFnApplyTurnForce != nullptr)
                 {
-                    CVector torsi = { ax * (kVeh * 0.25f), ay * (kVeh * 0.25f), 0.0f };
+                    CVector torsi = { ax * (kVeh * 0.28f), ay * (kVeh * 0.28f), 0.0f };
                     CVector titik = { 0.0f, 0.0f, 0.65f };
                     gFnApplyTurnForce(ent, torsi, titik);
                 }
@@ -2384,7 +2401,7 @@ int totalTitikFx = 0;
         }
     }
 
-    // 1 gelombang dorongan susulan tipis khusus NPC (tanpa double damage)
+    // 1 gelombang dorongan susulan (t+0.04s) untuk NPC & kendaraan yang baru berpindah ke STATUS_PHYSICS
     gShinraPusat = posAwal;
     gShinraRadiusAktif = radius;
     gShinraKekuatanAktif = kekuatan;
@@ -2393,8 +2410,8 @@ int totalTitikFx = 0;
 
     char logBuf[180];
     std::snprintf(logBuf, sizeof(logBuf),
-        "SHINRA OK: r=%.1f f=%.1f ped=%d veh=%d(skipTr=%d) obj=%d fx=%d/%d radial=%d",
-        radius, kekuatan, kenaPed, kenaVeh, skipTrain, kenaObj, fxOk, totalTitikFx, modeArah);
+        "SHINRA OK: r=%.1f f=%.1f ped=%d veh=%d(sw=%d,skipTr=%d) obj=%d fx=%d/%d radial=%d",
+        radius, kekuatan, kenaPed, kenaVeh, (gFnSwitchVehPhysics != nullptr) ? 1 : 0, skipTrain, kenaObj, fxOk, totalTitikFx, modeArah);
     tulisLogTombol(logBuf);
 }
 
@@ -2409,7 +2426,10 @@ static void prosesGelombangShinra(double sekarang)
     }
 
     void* cj = gFnFindPlayerPed(0);
+    void* vehPlayer = (gFnFindPlayerVehicle != nullptr) ? gFnFindPlayerVehicle(0, false) : nullptr;
     constexpr float kPi = 3.14159265f;
+
+    // 1) Gelombang susulan NPC (tanpa double damage)
     void* daftarPed[64] = {};
     short jumlahPed = 0;
     gFnFindObjectsInRange(&gShinraPusat, gShinraRadiusAktif, false, &jumlahPed, 64, daftarPed, false, false, true, false, false);
@@ -2429,6 +2449,31 @@ static void prosesGelombangShinra(double sekarang)
         float fSusulan = gShinraKekuatanAktif * 0.85f * skalaJarak;
         CVector gaya = { ax * fSusulan, ay * fSusulan, fSusulan * 0.55f };
         gFnApplyMoveForce(ent, gaya);
+    }
+
+    // 2) Gelombang susulan kendaraan setelah keluar dari rel CCarCtrl
+    void* daftarVeh[48] = {};
+    short jumlahVeh = 0;
+    gFnFindObjectsInRange(&gShinraPusat, gShinraRadiusAktif + 2.0f, false, &jumlahVeh, 48, daftarVeh, false, true, false, false, false);
+    if (jumlahVeh > 48) jumlahVeh = 48;
+
+    for (int i = 0; i < static_cast<int>(jumlahVeh); ++i)
+    {
+        void* ent = daftarVeh[i];
+        if (ent == nullptr || ent == vehPlayer || apakahKereta(ent)) continue;
+
+        if (gFnSwitchVehPhysics != nullptr)
+            gFnSwitchVehPhysics(ent);
+
+        float ax = 0.0f, ay = 0.0f, jarak = 0.0f;
+        float sudutFb = (2.0f * kPi * static_cast<float>(i)) /
+            static_cast<float>(jumlahVeh > 0 ? jumlahVeh : 1);
+        hitungArahRadial(ent, gShinraPusat, gShinraRadiusAktif, sudutFb, &ax, &ay, &jarak, nullptr);
+
+        float skalaJarak = batasiFloat(1.1f - (jarak / gShinraRadiusAktif) * 0.45f, 0.55f, 1.1f);
+        float kVeh2 = gShinraKekuatanAktif * 26.0f * skalaJarak;
+        CVector gaya2 = { ax * kVeh2, ay * kVeh2, gShinraKekuatanAktif * 18.0f * skalaJarak };
+        gFnApplyMoveForce(ent, gaya2);
     }
 
     --gShinraSisaGelombang;
