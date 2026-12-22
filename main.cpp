@@ -1374,8 +1374,145 @@ static int scanSimbolAnimCallback(struct dl_phdr_info* info, size_t, void*)
         return 1;
     }
 
+    auto adalahDigit = [](char c) -> bool { return c >= '1' && c <= '9'; };
+    auto cocokKelas = [&](const char* s, const char* cls, bool izinkanCtor = false) -> bool
+    {
+        if (s == nullptr || cls == nullptr) return false;
+        const char* p = nullptr;
+        if (std::strncmp(s, "_ZN", 3) == 0) p = s + 3;
+        else if (std::strncmp(s, "_ZNK", 4) == 0) p = s + 4;
+        else return false;
+
+        std::size_t n = std::strlen(cls);
+        if (std::strncmp(p, cls, n) != 0) return false;
+        char next = p[n];
+        if (adalahDigit(next)) return true;
+        if (izinkanCtor && next == 'C' && (p[n + 1] == '1' || p[n + 1] == '2')) return true;
+        return false;
+    };
+    auto adaKata = [](const char* s, const char* const* list, int jml) -> bool
+    {
+        for (int k = 0; k < jml; ++k)
+        {
+            if (std::strstr(s, list[k]) != nullptr) return true;
+        }
+        return false;
+    };
+
+    const char* kColGlobal[] = {
+        "ProcessEntityCollision", "ProcessCollision", "ProcessShift",
+        "ProcessVerticalLine", "TestCollision", "CheckCollision",
+        "ApplyCollision", "TestForCollision", "UsesCollision",
+        "SetUsesCollision", "CollisionProof", "BulletProof",
+        "FireProof", "ExplosionProof", "MeleeProof",
+        "NoClip", "Invincible", "MakePlayerSafe"
+    };
+    const char* kColSkipGlobal[] = {
+        "ModelInfo", "ColStore", "ColAccel", "ColModel", "Plugin",
+        "Widget", "Menu", "Script", "Audio", "Stats", "Debug", "Text"
+    };
+    const char* kColPhysical[] = {
+        "Collision", "Control", "Shift", "Buoyancy", "MoveForce",
+        "TurnForce", "Friction", "Spring", "Speed", "Velocity",
+        "Gravity", "MovingList", "ApplyForce", "Reset", "Proof",
+        "Flag", "Touch", "Freeze", "Damage"
+    };
+    const char* kColEntity[] = {
+        "Collision", "Touching", "Bound", "Sphere", "Control",
+        "Shift", "Flag", "ColModel", "GetIsType", "GetMatrix",
+        "UpdateRw", "SetPosn", "GetPosn", "Proof", "Status",
+        "Attach", "Detach"
+    };
+    const char* kColPed[] = {
+        "Collision", "Control", "Shift", "Buoyancy", "Ground",
+        "Damage", "Health", "Fire", "Kill", "Death", "Fall",
+        "Knock", "PedState", "MoveState", "Clear", "IsPlayer",
+        "CanBe", "Attach", "Detach", "Fight", "Strike", "Hit",
+        "Ragdoll", "React", "Proof", "Freeze", "Flag"
+    };
+    const char* kColPlayer[] = {
+        "Collision", "Control", "Damage", "Health", "Fire",
+        "Busted", "Wasted", "Clear", "DoStuff", "Compute",
+        "Inflict", "Wanted", "Kill", "Fall", "Hit", "Proof",
+        "Safe", "Flag", "Strike", "Fight", "Move", "Physics"
+    };
+    const char* kColCCol[] = {
+        "Process", "Test", "Line", "Sphere", "Vertical",
+        "ColModels", "Point", "Check", "Calc", "Box"
+    };
+    const char* kColCColSkip[] = {
+        "TrianglePlanes", "Draw", "Sort", "Init", "Shutdown", "Memory"
+    };
+    const char* kColVeh[] = {
+        "Collision", "InflictDamage", "KillPed", "Damage", "HitPed"
+    };
+    const char* kColTrain[] = {
+        "Collision", "InflictDamage", "KillPed", "Damage", "HitPed", "Control"
+    };
+
+    const char* kRayGlobal[] = {
+        "ProcessLineOfSight", "GetIsLineOfSightClear", "TestSphereAgainst",
+        "DoBulletImpact", "FireInstantHit"
+    };
+    const char* kRayWorld[] = {
+        "LineOfSight", "VerticalLine", "Sphere", "GroundZ",
+        "PedsAfterPreRender", "FindObjects", "TriggerExplosion",
+        "SetPedsOnFire", "Players", "PlayerInFocus", "FindPlayer",
+        "Add", "Remove", "TestFor", "Extinguish", "Process", "CallPolice"
+    };
+    const char* kRayWeapon[] = {
+        "Fire", "Bullet", "LineOfSight", "Damage", "Melee",
+        "Explosion", "Projectile", "Target", "Impact", "CheckFor",
+        "Update", "Hit", "Test"
+    };
+    const char* kRayProj[] = {
+        "Update", "Add", "Explode", "Remove", "Test", "Fire"
+    };
+
+    const char* kDmgGlobal[] = {
+        "InflictDamage", "DamageResponse", "FightStrike",
+        "ComputeDamage", "KillPedWithCar"
+    };
+    const char* kDmgFire[] = {
+        "Start", "Extinguish", "Update", "FindNearest",
+        "IsScript", "Process", "Create", "Clear", "Num"
+    };
+    const char* kDmgEvent[] = {
+        "Affects", "Compute", "Process", "Response", "Create",
+        "Add", "CanBe", "Clone", "GetEvent"
+    };
+    const char* kDmgTaskCls[] = {
+        "CTaskSimpleBeHit", "CTaskSimpleFall", "CTaskSimpleHitWall",
+        "CTaskSimpleOnFire", "CTaskSimpleFight", "CTaskSimpleChoking",
+        "CTaskSimpleHitByGun", "CTaskComplexFallAndGetUp", "CTaskSimpleKnock",
+        "CTaskSimpleGetUp"
+    };
+    const char* kDmgTaskFn[] = {
+        "ProcessPed", "FightStrike", "Hit", "Create", "Start", "Compute", "Calc"
+    };
+    const char* kDmgPInfo[] = {
+        "Safe", "Proof", "Invinc", "Damage", "Health",
+        "Wanted", "Process", "Kill", "Death"
+    };
+
+    const char* kVtvExact[] = {
+        "_ZTV7CEntity", "_ZTV9CPhysical", "_ZTV4CPed", "_ZTV10CPlayerPed",
+        "_ZTV8CVehicle", "_ZTV11CAutomobile", "_ZTV6CTrain", "_ZTV7CObject",
+        "_ZTV9CBuilding", "_ZTV6CDummy", "_ZTV5CBike", "_ZTV5CBoat",
+        "_ZTV5CHeli", "_ZTV6CPlane"
+    };
+    const char* kWorldData[] = {
+        "Ignore", "Collision", "Shift", "LoS", "LineOfSight",
+        "Player", "Fire", "Force", "Cutscene", "Ground", "Moving"
+    };
+
     int dicetak = 0;
     int dicetakTouch = 0;
+    int dicetakCol = 0, totalCol = 0;
+    int dicetakRay = 0, totalRay = 0;
+    int dicetakDmg = 0, totalDmg = 0;
+    int dicetakVtv = 0, totalVtv = 0;
+    tulisLogTombol("KAMUI_PROBE MULAI");
     for (std::uint32_t i = 0; i < jmlSym; ++i)
     {
         std::uintptr_t entry = symtabAddr + static_cast<std::uintptr_t>(i) * sizeof(ElfW(Sym));
@@ -1437,11 +1574,138 @@ static int scanSimbolAnimCallback(struct dl_phdr_info* info, size_t, void*)
             ++dicetakTouch;
         }
 
+        unsigned symTipe = static_cast<unsigned>(sym.st_info & 0x0Fu);
+        bool isVtv = false;
+        for (int k = 0; k < static_cast<int>(sizeof(kVtvExact) / sizeof(kVtvExact[0])); ++k)
+        {
+            if (std::strcmp(nama, kVtvExact[k]) == 0) { isVtv = true; break; }
+        }
+        if (!isVtv && symTipe == 1u && cocokKelas(nama, "6CWorld") &&
+            adaKata(nama, kWorldData, static_cast<int>(sizeof(kWorldData) / sizeof(kWorldData[0]))))
+        {
+            isVtv = true;
+        }
+
+        if (isVtv)
+        {
+            ++totalVtv;
+            if (dicetakVtv < 60)
+            {
+                char buf[320];
+                std::snprintf(buf, sizeof(buf), "KAMUI_VTV [t=%u] %s", symTipe, nama);
+                tulisLogTombol(buf);
+                ++dicetakVtv;
+            }
+            continue;
+        }
+
+        bool isRay =
+            adaKata(nama, kRayGlobal, static_cast<int>(sizeof(kRayGlobal) / sizeof(kRayGlobal[0]))) ||
+            (cocokKelas(nama, "6CWorld") &&
+             adaKata(nama, kRayWorld, static_cast<int>(sizeof(kRayWorld) / sizeof(kRayWorld[0])))) ||
+            (cocokKelas(nama, "7CWeapon") &&
+             adaKata(nama, kRayWeapon, static_cast<int>(sizeof(kRayWeapon) / sizeof(kRayWeapon[0])))) ||
+            ((cocokKelas(nama, "11CBulletInfo") ||
+              cocokKelas(nama, "11CProjectile") ||
+              cocokKelas(nama, "15CProjectileInfo")) &&
+             adaKata(nama, kRayProj, static_cast<int>(sizeof(kRayProj) / sizeof(kRayProj[0]))));
+
+        if (isRay)
+        {
+            ++totalRay;
+            if (dicetakRay < 220)
+            {
+                char buf[320];
+                std::snprintf(buf, sizeof(buf), "KAMUI_RAY [t=%u] %s", symTipe, nama);
+                tulisLogTombol(buf);
+                ++dicetakRay;
+            }
+            continue;
+        }
+
+        bool isCol =
+            (adaKata(nama, kColGlobal, static_cast<int>(sizeof(kColGlobal) / sizeof(kColGlobal[0]))) &&
+             !adaKata(nama, kColSkipGlobal, static_cast<int>(sizeof(kColSkipGlobal) / sizeof(kColSkipGlobal[0])))) ||
+            (cocokKelas(nama, "9CPhysical") &&
+             adaKata(nama, kColPhysical, static_cast<int>(sizeof(kColPhysical) / sizeof(kColPhysical[0])))) ||
+            (cocokKelas(nama, "7CEntity") &&
+             adaKata(nama, kColEntity, static_cast<int>(sizeof(kColEntity) / sizeof(kColEntity[0])))) ||
+            (cocokKelas(nama, "4CPed") &&
+             adaKata(nama, kColPed, static_cast<int>(sizeof(kColPed) / sizeof(kColPed[0])))) ||
+            (cocokKelas(nama, "10CPlayerPed") &&
+             adaKata(nama, kColPlayer, static_cast<int>(sizeof(kColPlayer) / sizeof(kColPlayer[0])))) ||
+            (cocokKelas(nama, "10CCollision") &&
+             adaKata(nama, kColCCol, static_cast<int>(sizeof(kColCCol) / sizeof(kColCCol[0]))) &&
+             !adaKata(nama, kColCColSkip, static_cast<int>(sizeof(kColCColSkip) / sizeof(kColCColSkip[0])))) ||
+            (cocokKelas(nama, "6CTrain") &&
+             adaKata(nama, kColTrain, static_cast<int>(sizeof(kColTrain) / sizeof(kColTrain[0])))) ||
+            ((cocokKelas(nama, "8CVehicle") ||
+              cocokKelas(nama, "11CAutomobile") ||
+              cocokKelas(nama, "5CBike") ||
+              cocokKelas(nama, "7CObject")) &&
+             adaKata(nama, kColVeh, static_cast<int>(sizeof(kColVeh) / sizeof(kColVeh[0]))));
+
+        if (isCol)
+        {
+            ++totalCol;
+            if (dicetakCol < 350)
+            {
+                char buf[320];
+                std::snprintf(buf, sizeof(buf), "KAMUI_COL [t=%u] %s", symTipe, nama);
+                tulisLogTombol(buf);
+                ++dicetakCol;
+            }
+            continue;
+        }
+
+        bool isDmg =
+            adaKata(nama, kDmgGlobal, static_cast<int>(sizeof(kDmgGlobal) / sizeof(kDmgGlobal[0]))) ||
+            cocokKelas(nama, "10CExplosion") ||
+            cocokKelas(nama, "28CPedDamageResponseCalculator", true) ||
+            cocokKelas(nama, "12CEventDamage", true) ||
+            ((cocokKelas(nama, "12CFireManager") || cocokKelas(nama, "5CFire")) &&
+             adaKata(nama, kDmgFire, static_cast<int>(sizeof(kDmgFire) / sizeof(kDmgFire[0])))) ||
+            ((cocokKelas(nama, "15CEventExplosion", true) ||
+              cocokKelas(nama, "12CEventOnFire", true) ||
+              cocokKelas(nama, "18CEventKnockOffBike", true) ||
+              cocokKelas(nama, "22CEventVehicleCollision", true) ||
+              cocokKelas(nama, "25CEventPedCollisionWithPed", true) ||
+              cocokKelas(nama, "28CEventPedCollisionWithPlayer", true) ||
+              cocokKelas(nama, "18CEventCarCollision", true) ||
+              cocokKelas(nama, "14CEventHitByCar", true) ||
+              cocokKelas(nama, "13CEventHandler") ||
+              cocokKelas(nama, "11CEventGroup") ||
+              cocokKelas(nama, "17CEventGlobalGroup")) &&
+             adaKata(nama, kDmgEvent, static_cast<int>(sizeof(kDmgEvent) / sizeof(kDmgEvent[0])))) ||
+            (adaKata(nama, kDmgTaskCls, static_cast<int>(sizeof(kDmgTaskCls) / sizeof(kDmgTaskCls[0]))) &&
+             std::strstr(nama, "D0") == nullptr &&
+             std::strstr(nama, "D1") == nullptr &&
+             std::strstr(nama, "D2") == nullptr &&
+             adaKata(nama, kDmgTaskFn, static_cast<int>(sizeof(kDmgTaskFn) / sizeof(kDmgTaskFn[0])))) ||
+            (cocokKelas(nama, "11CPlayerInfo") &&
+             adaKata(nama, kDmgPInfo, static_cast<int>(sizeof(kDmgPInfo) / sizeof(kDmgPInfo[0]))));
+
+        if (isDmg)
+        {
+            ++totalDmg;
+            if (dicetakDmg < 280)
+            {
+                char buf[320];
+                std::snprintf(buf, sizeof(buf), "KAMUI_DMG [t=%u] %s", symTipe, nama);
+                tulisLogTombol(buf);
+                ++dicetakDmg;
+            }
+        }
     }
 
     char ringkas[128];
     std::snprintf(ringkas, sizeof(ringkas), "ANIM_SYM SELESAI: total=%u dicetak=%d touch=%d", jmlSym, dicetak, dicetakTouch);
     tulisLogTombol(ringkas);
+    char ringkasKamui[160];
+    std::snprintf(ringkasKamui, sizeof(ringkasKamui),
+                  "KAMUI_SYM SELESAI: col=%d/%d ray=%d/%d dmg=%d/%d vtv=%d/%d",
+                  dicetakCol, totalCol, dicetakRay, totalRay, dicetakDmg, totalDmg, dicetakVtv, totalVtv);
+    tulisLogTombol(ringkasKamui);
     return 1;
 }
 
