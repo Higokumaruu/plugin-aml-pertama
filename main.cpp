@@ -62,6 +62,10 @@ struct PengaturanKaton
     float jarakAntar = 3.5f;
     float cooldown = 5.0f;
 };
+struct PengaturanKamui
+{
+    bool aktif = true;
+};
 
 struct PengaturanTombol
 {
@@ -72,14 +76,15 @@ struct PengaturanTombol
     int jarakAntar = 8;
     bool susunanVertikal = true;
     bool modeGeser = false;
-    int posX[3] = { -1, -1, -1 };
-    int posY[3] = { -1, -1, -1 };
+    int posX[4] = { -1, -1, -1, -1 };
+    int posY[4] = { -1, -1, -1, -1 };
 };
 
 static PengaturanUmum gUmum;
 static PengaturanShunshin gShunshin;
 static PengaturanShinra gShinra;
 static PengaturanKaton gKaton;
+static PengaturanKamui gKamui;
 static PengaturanTombol gTombol;
 
 static std::string gPathIni;
@@ -88,23 +93,19 @@ static std::string gPathLogTombol;
 // =======================================================
 // 2. DATA TOMBOL & STATUS RUNTIME
 // =======================================================
-static constexpr int JUMLAH_JUTSU = 3;
-static const char* const gLabelSiap[JUMLAH_JUTSU]   = { "SHN", "SNR", "KTN" };
-static const char* const gNamaJutsu[JUMLAH_JUTSU]   = { "Shunshin", "Shinra Tensei", "Katon" };
-static const uint32_t gWarnaIsi[JUMLAH_JUTSU]       = { 0xD0111827u, 0xD01B1429u, 0xD0261411u };
-static const uint32_t gWarnaGaris[JUMLAH_JUTSU]     = { 0xFF38BDF8u, 0xFFA78BFAu, 0xFFFB923Cu };
+static constexpr int JUMLAH_JUTSU = 4;
+static const char* const gLabelSiap[JUMLAH_JUTSU]   = { "SHN", "SNR", "KTN", "KMU" };
+static const char* const gNamaJutsu[JUMLAH_JUTSU]   = { "Shunshin", "Shinra Tensei", "Katon", "Kamui" };
+static const uint32_t gWarnaIsi[JUMLAH_JUTSU]       = { 0xD0111827u, 0xD01B1429u, 0xD0261411u, 0xD01A101Au };
+static const uint32_t gWarnaGaris[JUMLAH_JUTSU]     = { 0xFF38BDF8u, 0xFFA78BFAu, 0xFFFB923Cu, 0xFFEF4444u };
+static constexpr uint32_t kKamuiWarnaIsiAktif       = 0xE8B91C1Cu;
+static constexpr uint32_t kKamuiWarnaGarisAktif     = 0xFFFECACAu;
 
-static std::atomic<bool> gTombolDibuat(false);
-static std::atomic<bool> gTaskSedangJalan(false);
-static bool gSudahLogTungguActivity = false;
-static bool gSudahLogTungguToken = false;
-
-static std::atomic<std::int64_t> gCooldownSampaiMs[JUMLAH_JUTSU];
-static int gDetikTerakhir[JUMLAH_JUTSU] = { 0, 0, 0 };
-static std::atomic<int> gJumlahKetuk[JUMLAH_JUTSU];
-static double gWaktuCobaBuat = 0.0;
-static double gWaktuPollTerakhir = 0.0;
-static bool gGameLoopPernahJalan = false;
+static std::atomic<bool> gKamuiActive(false);
+static std::atomic<bool> gMintaToggleKamui(false);
+static std::atomic<std::int64_t> gKamuiLastTouchHitMs(0);
+static double gLastKamuiToggle = -100.0;
+static int gKamuiVisualStateUi = -1; // -1=belum sync, 0=OFF, 1=ON
 
 // State bersama drag button & WindowManager (C++11 safe)
 static std::atomic<bool> gDragModeAktif(false);
@@ -123,8 +124,8 @@ static bool      gPakaiWindowManager = false;
 static jobject   gActivityRef = nullptr;
 static jobject   gWmRef = nullptr;
 static jobject   gContainerRef = nullptr; // fallback FrameLayout
-static jobject   gBtnRef[JUMLAH_JUTSU] = { nullptr, nullptr, nullptr };
-static jobject   gBtnWmParamsRef[JUMLAH_JUTSU] = { nullptr, nullptr, nullptr };
+static jobject   gBtnRef[JUMLAH_JUTSU] = { nullptr, nullptr, nullptr, nullptr };
+static jobject   gBtnWmParamsRef[JUMLAH_JUTSU] = { nullptr, nullptr, nullptr, nullptr };
 static jobject   gSaveBtnRef = nullptr;
 static jobject   gSaveWmParamsRef = nullptr;
 
@@ -154,8 +155,8 @@ static int   gSudutPxRuntime = 43;
 static int   gTebalNormalPxRuntime = 5;
 static int   gTebalDragPxRuntime = 8;
 static float gAlphaSiap = 0.75f;
-static bool  gBtnWasPressed[JUMLAH_JUTSU] = { false, false, false };
-static bool  gBtnFiredWhileHeld[JUMLAH_JUTSU] = { false, false, false };
+static bool  gBtnWasPressed[JUMLAH_JUTSU] = { false, false, false, false };
+static bool  gBtnFiredWhileHeld[JUMLAH_JUTSU] = { false, false, false, false };
 static bool  gSaveWasPressed = false;
 
 // Fungsi asli CGame::Process()
@@ -287,6 +288,9 @@ static void tulisBagianTombol(FILE* f)
     std::fprintf(f, "PosY_SNR=%d\n", gTombol.posY[1]);
     std::fprintf(f, "PosX_KTN=%d\n", gTombol.posX[2]);
     std::fprintf(f, "PosY_KTN=%d\n", gTombol.posY[2]);
+    std::fprintf(f, "PosX_KMU=%d\n", gTombol.posX[3]);
+    std::fprintf(f, "PosY_KMU=%d\n", gTombol.posY[3]);
+    
 }
 
 static void buatConfigBawaan(const std::string& pathIni);
@@ -312,7 +316,7 @@ static void buatConfigBawaan(const std::string& pathIni)
 
     std::fprintf(f, "[Katon]\nAktif=%d\nJumlahLedakan=%d\nJarakAntar=%.1f\nCooldown=%.1f\n\n",
         gKaton.aktif ? 1 : 0, gKaton.jumlahLedakan, gKaton.jarakAntar, gKaton.cooldown);
-
+    std::fprintf(f, "[Kamui]\nAktif=%d\n\n", gKamui.aktif ? 1 : 0);
     tulisBagianTombol(f);
     std::fclose(f);
 }
@@ -328,7 +332,7 @@ static void muatConfig(const std::string& pathIni)
 
     char barisBuffer[256];
     std::string bagianAktif = "";
-    bool adaBagianTombol = false;
+    bool adaBagianKamui = false;
 
     while (std::fgets(barisBuffer, sizeof(barisBuffer), f) != nullptr)
     {
@@ -338,7 +342,7 @@ static void muatConfig(const std::string& pathIni)
         if (baris.front() == '[' && baris.back() == ']')
         {
             bagianAktif = rapikanTeks(baris.substr(1, baris.size() - 2));
-            if (bagianAktif == "Tombol") adaBagianTombol = true;
+            if (bagianAktif == "Kamui") adaBagianKamui = true;
             continue;
         }
 
@@ -372,6 +376,11 @@ static void muatConfig(const std::string& pathIni)
             else if (kunci == "JarakAntar") gKaton.jarakAntar = static_cast<float>(std::atof(nilai.c_str()));
             else if (kunci == "Cooldown") gKaton.cooldown = batasiFloat(static_cast<float>(std::atof(nilai.c_str())), 0.0f, 60.0f);
         }
+                    else if (bagianAktif == "Kamui")
+        {
+            if (kunci == "Aktif") gKamui.aktif = (std::atoi(nilai.c_str()) != 0);
+        }
+                        
         else if (bagianAktif == "Tombol")
         {
             if (kunci == "Ukuran") gTombol.ukuran = batasiInt(std::atoi(nilai.c_str()), 28, 120);
@@ -387,6 +396,9 @@ static void muatConfig(const std::string& pathIni)
             else if (kunci == "PosY_SNR") gTombol.posY[1] = std::atoi(nilai.c_str());
             else if (kunci == "PosX_KTN") gTombol.posX[2] = std::atoi(nilai.c_str());
             else if (kunci == "PosY_KTN") gTombol.posY[2] = std::atoi(nilai.c_str());
+            else if (kunci == "PosX_KMU") gTombol.posX[3] = std::atoi(nilai.c_str());
+            else if (kunci == "PosY_KMU") gTombol.posY[3] = std::atoi(nilai.c_str());
+            
         }
     }
 
@@ -403,7 +415,16 @@ static void muatConfig(const std::string& pathIni)
             std::fclose(fAppend);
         }
     }
-
+    if (!adaBagianKamui)
+    {
+        FILE* fAppend = std::fopen(pathIni.c_str(), "a");
+        if (fAppend != nullptr)
+        {
+            std::fprintf(fAppend, "\n[Kamui]\nAktif=%d\n", gKamui.aktif ? 1 : 0);
+            std::fclose(fAppend);
+        }
+    }
+    
     gAlphaSiap = static_cast<float>(gTombol.transparansi) / 100.0f;
     gDragModeAktif.store(gTombol.modeGeser);
 }
@@ -421,7 +442,7 @@ static void tulisLogStatus(const std::string& pathLog)
         gShinra.aktif ? 1 : 0, gShinra.radius, gShinra.kekuatan, gShinra.cooldown);
     std::fprintf(f, "Katon: Aktif=%d | JumlahLedakan=%d | JarakAntar=%.1f | Cooldown=%.1f\n",
         gKaton.aktif ? 1 : 0, gKaton.jumlahLedakan, gKaton.jarakAntar, gKaton.cooldown);
-    std::fprintf(f, "Tombol: Ukuran=%d | Transparansi=%d | TepiKanan=%d | Atas%%=%d | Antar=%d | Susunan=%s\n",
+        std::fprintf(f, "Kamui: Aktif=%d (Pure Toggle ON/OFF, Debounce=0.06s)\n", gKamui.aktif ? 1 : 0);
         gTombol.ukuran, gTombol.transparansi, gTombol.jarakTepiKanan,
         gTombol.posisiAtasPersen, gTombol.jarakAntar,
         gTombol.susunanVertikal ? "Vertikal" : "Horizontal");
@@ -463,6 +484,20 @@ static void setBackgroundTombol(JNIEnv* env, jobject btn, uint32_t warnaIsi,
     }
     env->DeleteLocalRef(clsGD);
 }
+static void terapkanVisualKamuiDiUI(JNIEnv* env, bool aktif)
+{
+    if (env == nullptr || gBtnRef[3] == nullptr) return;
+    uint32_t isi   = aktif ? kKamuiWarnaIsiAktif : gWarnaIsi[3];
+    uint32_t garis = aktif ? kKamuiWarnaGarisAktif : gWarnaGaris[3];
+    int tebal      = aktif ? gTebalDragPxRuntime : gTebalNormalPxRuntime;
+    float alpha    = aktif ? batasiFloat(gAlphaSiap + 0.25f, 0.85f, 1.0f) : gAlphaSiap;
+
+    setBackgroundTombol(env, gBtnRef[3], isi, garis, tebal, gSudutPxRuntime);
+    if (gMidSetAlpha != nullptr)
+        env->CallVoidMethod(gBtnRef[3], gMidSetAlpha, static_cast<jfloat>(alpha));
+    setTeksTombol(env, gBtnRef[3], gLabelSiap[3]);
+    gKamuiVisualStateUi = aktif ? 1 : 0;
+}
 
 static void terapkanModeGeserDiUI(JNIEnv* env, bool aktif)
 {
@@ -496,7 +531,10 @@ static void terapkanModeGeserDiUI(JNIEnv* env, bool aktif)
         gBtnWasPressed[i] = false;
         gBtnFiredWhileHeld[i] = false;
     }
-
+    if (!aktif && gBtnRef[3] != nullptr)
+    {
+        terapkanVisualKamuiDiUI(env, gKamuiActive.load());
+    }
     if (!aktif && gSaveBtnRef != nullptr)
     {
         if (gPakaiWindowManager && gWmRef != nullptr && gMidWmRemoveView != nullptr)
@@ -717,7 +755,7 @@ static void buatTombolDiUI(void* /*data*/)
     }
 
     // Hitung posisi default + override dari PosX_*/PosY_* di JutsuPack.ini
-    bool aktifJutsu[JUMLAH_JUTSU] = { gShunshin.aktif, gShinra.aktif, gKaton.aktif };
+    bool aktifJutsu[JUMLAH_JUTSU] = { gShunshin.aktif, gShinra.aktif, gKaton.aktif, gKamui.aktif };
     bool vertikal = gTombol.susunanVertikal;
     int maxX = (lebarLandscape > ukuranPx) ? (lebarLandscape - ukuranPx) : 0;
     int maxY = (tinggiLandscape > ukuranPx) ? (tinggiLandscape - ukuranPx) : 0;
@@ -735,8 +773,8 @@ static void buatTombolDiUI(void* /*data*/)
 
     int curX = lebarLandscape - marginKananPx - totalW;
     int curY = marginAtasPx;
-    int targetX[JUMLAH_JUTSU] = { 0, 0, 0 };
-    int targetY[JUMLAH_JUTSU] = { 0, 0, 0 };
+    int targetX[JUMLAH_JUTSU] = { 0, 0, 0, 0 };
+    int targetY[JUMLAH_JUTSU] = { 0, 0, 0, 0 };
     int maskAktif = 0;
     int jumlahTombolAktif = 0;
 
@@ -1020,7 +1058,7 @@ static void buatTombolDiUI(void* /*data*/)
 
         if (gBisaShowToast)
         {
-            if (modeGeser) aml->ShowToast(true, "Mode Geser AKTIF: seret SHN/SNR/KTN lalu ketuk SIMPAN");
+            if (modeGeser) aml->ShowToast(true, "Mode Geser AKTIF: seret SHN/SNR/KTN/KMU lalu ketuk SIMPAN");
             else aml->ShowToast(false, "Jutsu Pack v0.2: %d tombol aktif!", jumlahTombolAktif);
         }
     }
@@ -1137,9 +1175,10 @@ struct KotakTombol
 static KotakTombol gKotakSHN;
 static KotakTombol gKotakSNR;
 static KotakTombol gKotakKTN;
+static KotakTombol gKotakKMU;
 
-static double gWaktuHitTombol[3] = { -100.0, -100.0, -100.0 };
-static double gWaktuTouchTombol[3] = { -100.0, -100.0, -100.0 };
+static static double gWaktuMulaiTombol[JUMLAH_JUTSU] = { -100.0, -100.0, -100.0, -100.0 };
+static double gWaktuTouchTombol[JUMLAH_JUTSU] = { -100.0, -100.0, -100.0, -100.0 };
 // Sesuaikan nilai cooldown multi-touch (detik) dengan CD masing-masing jurus
 static double ambilCooldownJutsu(int idx)
 {
@@ -1164,6 +1203,7 @@ static void setKotakTombolIdx(int idx, float x1, float y1, float x2, float y2, f
     if (idx == 0)      setKotakTombol(gKotakSHN, x1, y1, x2, y2, padPx);
     else if (idx == 1) setKotakTombol(gKotakSNR, x1, y1, x2, y2, padPx);
     else if (idx == 2) setKotakTombol(gKotakKTN, x1, y1, x2, y2, padPx);
+    else if (idx == 3) setKotakTombol(gKotakKMU, x1, y1, x2, y2, padPx);
 }
 static bool dalamKotak(float x, float y, const KotakTombol& k)
 {
@@ -1208,6 +1248,8 @@ static FnApplyTurnForce    gFnApplyTurnForce    = nullptr;
 static FnSwitchVehPhysics  gFnSwitchVehPhysics  = nullptr;
 static FnAddToMovingList   gFnAddToMovingList   = nullptr;
 static std::uintptr_t      gZtvTrain            = 0;
+static std::uintptr_t gZtvAutomobile = 0;
+static std::uintptr_t gZtvVehicle    = 0;
 
 
 static std::uintptr_t cariSimbolGTASA(void* handle, const char* nama)
@@ -1803,31 +1845,11 @@ static void muatSimbolJurus(void* handle)
     gZtvHeli  = cariSimbolPilih(handle, "ZTV_CHeli", sZtvHeli, 1);
     gZtvBike  = cariSimbolPilih(handle, "ZTV_CBike", sZtvBike, 1);
     gZtvBmx   = cariSimbolPilih(handle, "ZTV_CBmx", sZtvBmx, 1);
-    /*
-    // Probe simbol animasi ped (aman: hanya mencatat [ADA] / [NO ])
-    const char* sAnimBlend[] = {
-        "_ZN12CAnimManager16BlendAnimationEP8RpClumpP13AnimBlendHierf",
-        "_ZN12CAnimManager16BlendAnimationEP8RpClumpijff",
-        "_ZN12CAnimManager14AddAnimationEP8RpClumpP13AnimBlendHierf"
-    };
-    gFnSetAnimBlend = reinterpret_cast<FnSetAnimBlend>(
-        cariSimbolPilih(handle, "AnimBlend", sAnimBlend, 3));
-
-    const char* sAnimAssoc[] = {
-        "_ZN19CAnimBlendAssocGroup11CopyAnimationsEP8RpClump",
-        "_ZN12CAnimManager22GetAnimGroupNameIndexEPKc"
-    };
-    gFnGetAnimAssoc = reinterpret_cast<FnGetAnimAssoc>(
-        cariSimbolPilih(handle, "AnimAssoc", sAnimAssoc, 2));
-
-    // Probe penanda nama animasi target di log (tidak dieksekusi langsung)
-    const char* sAnimJump[]  = { "JUMP_launch_R" };
-    const char* sAnimRiot[]  = { "RIOT_ANGRY" };
-    const char* sAnimFight[] = { "FightC_G" };
-    (void)cariSimbolPilih(handle, "Anim_JUMP_launch_R", sAnimJump, 1);
-    (void)cariSimbolPilih(handle, "Anim_RIOT_ANGRY", sAnimRiot, 1);
-    (void)cariSimbolPilih(handle, "Anim_FightC_G", sAnimFight, 1);
-    */
+    const char* sZtvAuto[] = { "_ZTV11CAutomobile" };
+    const char* sZtvVeh[]  = { "_ZTV8CVehicle" };
+    gZtvAutomobile = cariSimbolPilih(handle, "ZTV_CAutomobile", sZtvAuto, 1);
+    gZtvVehicle    = cariSimbolPilih(handle, "ZTV_CVehicle", sZtvVeh, 1);
+    
     dumpSimbolAnimGTASA();
 
     const char* sAnimGetBlk[]    = { "_ZN12CAnimManager17GetAnimationBlockEPKc" };
@@ -1906,6 +1928,423 @@ static bool bacaMemAman(std::uintptr_t addr, void* outBuf, std::size_t len)
     close(pfd[0]);
     close(pfd[1]);
     return ok;
+} 
+// =======================================================
+// 5C. KAMUI (PURE TOGGLE ON/OFF, DEBOUNCE 0.06s)
+// =======================================================
+static constexpr float kKamuiPedCenterOffset = 1.0f;
+static constexpr float kKamuiRayUp           = 0.35f;
+static constexpr float kKamuiStepUpMax       = 0.45f;
+
+static std::atomic<void*> gKamuiPlayerPtr(nullptr);
+static std::atomic<bool>  gKamuiInVehicle(false);
+static std::atomic<bool>  gKamuiHoldGround(false);
+static bool               gKamuiAdaGroundZ  = false;
+static float              gKamuiLastGroundZ = 0.0f;
+
+using FnCanPhysicalBeDamaged      = bool (*)(void*, int, std::uint8_t*);
+using FnProcessCollisionSector    = bool (*)(void*, int, int);
+using FnApplyCollisionEnt         = bool (*)(void*, void*, void*, float*);
+using FnApplyCollisionPhys        = bool (*)(void*, void*, void*, float*, float*);
+using FnApplyCollisionAlt         = bool (*)(void*, void*, void*, float*, CVector*, CVector*);
+using FnApplyGravity              = void (*)(void*);
+using FnPositionPedOutOfCollision = bool (*)(void*);
+using FnVehProcessEntityCollision = int  (*)(void*, void*, void*);
+
+static FnGenerateDamageEvent       Orig_GenerateDamageEvent       = nullptr;
+static FnCanPhysicalBeDamaged      Orig_CanPhysicalBeDamaged      = nullptr;
+static FnProcessCollisionSector    Orig_ProcessCollisionSector    = nullptr;
+static FnApplyCollisionEnt         Orig_ApplyCollisionEnt         = nullptr;
+static FnApplyCollisionPhys        Orig_ApplyCollisionPhys        = nullptr;
+static FnApplyCollisionAlt         Orig_ApplyCollisionAlt         = nullptr;
+static FnApplyGravity              Orig_ApplyGravity              = nullptr;
+static FnPositionPedOutOfCollision Orig_PositionPedOutOfCollision = nullptr;
+static FnVehProcessEntityCollision Orig_AutoProcessEntCol         = nullptr;
+static FnVehProcessEntityCollision Orig_BikeProcessEntCol         = nullptr;
+static FnVehProcessEntityCollision Orig_MonsterProcessEntCol      = nullptr;
+static FnVehProcessEntityCollision Orig_TrailerProcessEntCol      = nullptr;
+static FnVehProcessEntityCollision Orig_VehProcessEntCol          = nullptr;
+
+static inline void* ambilCJAktifKamui()
+{
+    if (gFnFindPlayerPed != nullptr) return gFnFindPlayerPed(0);
+    return gKamuiPlayerPtr.load();
+}
+
+static bool apakahVtableAman(void* ent, std::uintptr_t ztvBase)
+{
+    if (ent == nullptr || ztvBase == 0) return false;
+    std::uintptr_t vptr = 0;
+    if (!bacaMemAman(reinterpret_cast<std::uintptr_t>(ent), &vptr, sizeof(vptr))) return false;
+    return (vptr > ztvBase && vptr <= ztvBase + 0x40);
+}
+
+static bool apakahKendaraanKamui(void* ent)
+{
+    if (ent == nullptr) return false;
+    return apakahVtableAman(ent, gZtvAutomobile) ||
+           apakahVtableAman(ent, gZtvVehicle) ||
+           apakahVtableAman(ent, gZtvBike) ||
+           apakahVtableAman(ent, gZtvBmx) ||
+           apakahVtableAman(ent, gZtvBoat) ||
+           apakahVtableAman(ent, gZtvHeli) ||
+           apakahVtableAman(ent, gZtvPlane) ||
+           apakahVtableAman(ent, gZtvTrain);
+}
+
+// Menulis Z langsung ke m_placement / m_matrix hanya bila terverifikasi cocok dengan FindPlayerCoors(0)
+static bool tulisPosisiZCJAman(void* cj, const CVector& posRef, float targetZ)
+{
+    if (cj == nullptr) return false;
+    std::uintptr_t cjAddr = reinterpret_cast<std::uintptr_t>(cj);
+
+    auto dekat = [](const CVector& a, const CVector& b) -> bool {
+        return std::fabs(a.x - b.x) < 0.05f &&
+               std::fabs(a.y - b.y) < 0.05f &&
+               std::fabs(a.z - b.z) < 0.05f;
+    };
+
+    bool updated = false;
+    std::uintptr_t matRaw = 0;
+    if (bacaMemAman(cjAddr + 0x18, &matRaw, sizeof(matRaw)))
+    {
+        std::uintptr_t cleanMat = matRaw & 0x00FFFFFFFFFFFFFFULL;
+        if (cleanMat > 0x10000ULL && (cleanMat & 7u) == 0)
+        {
+            CVector matPos = { 0.0f, 0.0f, 0.0f };
+            if (bacaMemAman(cleanMat + 0x30, &matPos, sizeof(matPos)) && dekat(matPos, posRef))
+            {
+                *reinterpret_cast<float*>(cleanMat + 0x38) = targetZ;
+                updated = true;
+            }
+        }
+    }
+
+    CVector plcPos = { 0.0f, 0.0f, 0.0f };
+    if (bacaMemAman(cjAddr + 0x08, &plcPos, sizeof(plcPos)) && dekat(plcPos, posRef))
+    {
+        *reinterpret_cast<float*>(cjAddr + 0x10) = targetZ;
+        updated = true;
+    }
+
+    return updated;
+}
+
+static void SetKamuiState(bool enable, void* player, const char* alasan = nullptr)
+{
+    bool prev = gKamuiActive.load();
+    if (prev == enable)
+    {
+        if (!enable)
+        {
+            gKamuiHoldGround.store(false);
+            gKamuiInVehicle.store(false);
+            gKamuiPlayerPtr.store(nullptr);
+        }
+        return;
+    }
+
+    if (enable && player == nullptr) return;
+
+    gKamuiActive.store(enable);
+    gKamuiHoldGround.store(false);
+
+    if (enable)
+    {
+        gKamuiPlayerPtr.store(player);
+        bool inVeh = (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(0, false) != nullptr);
+        gKamuiInVehicle.store(inVeh);
+        if (gFnFindPlayerCoors != nullptr)
+        {
+            CVector pos = gFnFindPlayerCoors(0);
+            if (std::isfinite(pos.z))
+            {
+                gKamuiLastGroundZ = pos.z - kKamuiPedCenterOffset;
+                gKamuiAdaGroundZ  = true;
+            }
+        }
+        tulisLogTombol(alasan != nullptr ? alasan : "KAMUI: ON");
+    }
+    else
+    {
+        // Full vanish: langsung lepas semua override di frame yang sama
+        gKamuiInVehicle.store(false);
+        gKamuiPlayerPtr.store(nullptr);
+        gKamuiAdaGroundZ  = false;
+        gKamuiLastGroundZ = 0.0f;
+        tulisLogTombol(alasan != nullptr ? alasan : "KAMUI: OFF");
+    }
+}
+
+static void OnKamuiButtonTap(double nowSec, void* player)
+{
+    // Murni anti double-tap 0.06 detik (bukan cooldown pemakaian)
+    if (nowSec - gLastKamuiToggle < 0.06) return;
+    gLastKamuiToggle = nowSec;
+
+    if (!gKamui.aktif)
+    {
+        SetKamuiState(false, nullptr, "KAMUI: FORCE OFF (nonaktif di INI)");
+        return;
+    }
+    SetKamuiState(!gKamuiActive.load(), player);
+}
+
+static void jagaBatasZKamui(void* cj)
+{
+    if (cj == nullptr || gFnFindPlayerCoors == nullptr) return;
+    CVector pos = gFnFindPlayerCoors(0);
+    if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z))
+    {
+        SetKamuiState(false, nullptr, "KAMUI: FORCE OFF (koordinat tidak valid)");
+        return;
+    }
+
+    bool adaTanah = false;
+    void* entTanah = nullptr;
+    float gz = 0.0f;
+    bool groundValid = false;
+
+    if (gFnFindGroundZ3D != nullptr)
+    {
+        gz = gFnFindGroundZ3D(pos.x, pos.y, pos.z + kKamuiRayUp, &adaTanah, &entTanah);
+        if (adaTanah && std::isfinite(gz))
+        {
+            bool entKendaraan = (entTanah != nullptr) && apakahKendaraanKamui(entTanah);
+            bool loncatAtap   = (gKamuiAdaGroundZ && gz > gKamuiLastGroundZ + kKamuiStepUpMax &&
+                                 (gz + kKamuiPedCenterOffset) > pos.z + 0.35f);
+            if (!entKendaraan && !loncatAtap)
+            {
+                groundValid = true;
+            }
+        }
+    }
+
+    if (groundValid)
+    {
+        gKamuiLastGroundZ = gz;
+        gKamuiAdaGroundZ  = true;
+    }
+    else if (gKamuiAdaGroundZ)
+    {
+        gz = gKamuiLastGroundZ;
+    }
+    else
+    {
+        gz = pos.z - kKamuiPedCenterOffset;
+        gKamuiLastGroundZ = gz;
+        gKamuiAdaGroundZ  = true;
+    }
+
+    float minZ = gz + kKamuiPedCenterOffset;
+    gKamuiHoldGround.store(pos.z <= minZ + 0.15f);
+
+    if (pos.z < minZ)
+    {
+        if (!tulisPosisiZCJAman(cj, pos, minZ) && gFnTeleport != nullptr)
+        {
+            CVector pFix = { pos.x, pos.y, minZ };
+            gFnTeleport(cj, pFix, 0);
+        }
+    }
+}
+
+// --- 2 Hook Kekebalan Satu Arah ---
+static void Hook_GenerateDamageEvent(void* victim, void* creator, int weaponType,
+                                     int damageFactor, int pedPiece, int direction)
+{
+    if (gKamuiActive.load() && victim != nullptr && victim == ambilCJAktifKamui())
+        return;
+    if (Orig_GenerateDamageEvent != nullptr)
+        Orig_GenerateDamageEvent(victim, creator, weaponType, damageFactor, pedPiece, direction);
+}
+
+static bool Hook_CanPhysicalBeDamaged(void* thisPhys, int weaponType, std::uint8_t* specialFlag)
+{
+    if (gKamuiActive.load() && thisPhys != nullptr && thisPhys == ambilCJAktifKamui())
+        return false;
+    return (Orig_CanPhysicalBeDamaged != nullptr)
+        ? Orig_CanPhysicalBeDamaged(thisPhys, weaponType, specialFlag)
+        : true;
+}
+
+// --- Hook Tembus Dinding, Kendaraan, & Penahan Lantai ---
+static bool Hook_ProcessCollisionSectorList(void* thisPhys, int sectorX, int sectorY)
+{
+    if (gKamuiActive.load() && !gKamuiInVehicle.load() &&
+        thisPhys != nullptr && thisPhys == ambilCJAktifKamui())
+    {
+        return false;
+    }
+    return (Orig_ProcessCollisionSector != nullptr)
+        ? Orig_ProcessCollisionSector(thisPhys, sectorX, sectorY)
+        : false;
+}
+
+static bool Hook_ApplyCollisionEnt(void* thisPhys, void* otherEnt, void* colPoint, float* impulse)
+{
+    if (gKamuiActive.load() && !gKamuiInVehicle.load())
+    {
+        void* cj = ambilCJAktifKamui();
+        if (cj != nullptr && (thisPhys == cj || otherEnt == cj))
+            return false;
+    }
+    return (Orig_ApplyCollisionEnt != nullptr)
+        ? Orig_ApplyCollisionEnt(thisPhys, otherEnt, colPoint, impulse)
+        : false;
+}
+
+static bool Hook_ApplyCollisionPhys(void* thisPhys, void* otherPhys, void* colPoint, float* f1, float* f2)
+{
+    if (gKamuiActive.load() && !gKamuiInVehicle.load())
+    {
+        void* cj = ambilCJAktifKamui();
+        if (cj != nullptr && (thisPhys == cj || otherPhys == cj))
+            return false;
+    }
+    return (Orig_ApplyCollisionPhys != nullptr)
+        ? Orig_ApplyCollisionPhys(thisPhys, otherPhys, colPoint, f1, f2)
+        : false;
+}
+
+static bool Hook_ApplyCollisionAlt(void* thisPhys, void* otherEnt, void* colPoint,
+                                   float* impulse, CVector* moveSpeed, CVector* turnSpeed)
+{
+    if (gKamuiActive.load() && !gKamuiInVehicle.load())
+    {
+        void* cj = ambilCJAktifKamui();
+        if (cj != nullptr && (thisPhys == cj || otherEnt == cj))
+            return false;
+    }
+    return (Orig_ApplyCollisionAlt != nullptr)
+        ? Orig_ApplyCollisionAlt(thisPhys, otherEnt, colPoint, impulse, moveSpeed, turnSpeed)
+        : false;
+}
+
+static void Hook_ApplyGravity(void* thisPhys)
+{
+    if (gKamuiActive.load() && !gKamuiInVehicle.load() && gKamuiHoldGround.load() &&
+        thisPhys != nullptr && thisPhys == ambilCJAktifKamui())
+    {
+        return;
+    }
+    if (Orig_ApplyGravity != nullptr) Orig_ApplyGravity(thisPhys);
+}
+
+static bool Hook_PositionPedOutOfCollision(void* thisPed)
+{
+    if (gKamuiActive.load() && !gKamuiInVehicle.load() &&
+        thisPed != nullptr && thisPed == ambilCJAktifKamui())
+    {
+        return false;
+    }
+    return (Orig_PositionPedOutOfCollision != nullptr)
+        ? Orig_PositionPedOutOfCollision(thisPed)
+        : false;
+}
+
+static int Hook_AutoProcessEntCol(void* self, void* other, void* cp)
+{
+    if (gKamuiActive.load() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
+        return 0;
+    return Orig_AutoProcessEntCol ? Orig_AutoProcessEntCol(self, other, cp) : 0;
+}
+static int Hook_BikeProcessEntCol(void* self, void* other, void* cp)
+{
+    if (gKamuiActive.load() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
+        return 0;
+    return Orig_BikeProcessEntCol ? Orig_BikeProcessEntCol(self, other, cp) : 0;
+}
+static int Hook_MonsterProcessEntCol(void* self, void* other, void* cp)
+{
+    if (gKamuiActive.load() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
+        return 0;
+    return Orig_MonsterProcessEntCol ? Orig_MonsterProcessEntCol(self, other, cp) : 0;
+}
+static int Hook_TrailerProcessEntCol(void* self, void* other, void* cp)
+{
+    if (gKamuiActive.load() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
+        return 0;
+    return Orig_TrailerProcessEntCol ? Orig_TrailerProcessEntCol(self, other, cp) : 0;
+}
+static int Hook_VehProcessEntCol(void* self, void* other, void* cp)
+{
+    if (gKamuiActive.load() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
+        return 0;
+    return Orig_VehProcessEntCol ? Orig_VehProcessEntCol(self, other, cp) : 0;
+}
+
+template <typename TFn>
+static bool pasangSatuHookKamui(void* handle, const char* label,
+                                const char* const* kandidat, int jumlah,
+                                TFn fungsiHook, TFn* outOrig)
+{
+    std::uintptr_t addr = 0;
+    const char* cocok = nullptr;
+    for (int i = 0; i < jumlah; ++i)
+    {
+        addr = cariSimbolGTASA(handle, kandidat[i]);
+        if (addr != 0) { cocok = kandidat[i]; break; }
+    }
+    if (addr == 0)
+    {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "KAMUI_HOOK [NO ] %s", label);
+        tulisLogTombol(buf);
+        return false;
+    }
+
+    bool ok = aml->Hook(
+        reinterpret_cast<void*>(addr),
+        reinterpret_cast<void*>(fungsiHook),
+        reinterpret_cast<void**>(outOrig)
+    );
+    if (ok && outOrig != nullptr && *outOrig != nullptr)
+    {
+        char buf[220];
+        std::snprintf(buf, sizeof(buf), "KAMUI_HOOK [OK ] %s -> %s", label, cocok);
+        tulisLogTombol(buf);
+        return true;
+    }
+    if (outOrig != nullptr) *outOrig = nullptr;
+    char buf[220];
+    std::snprintf(buf, sizeof(buf), "KAMUI_HOOK [ERR] %s -> %s", label, cocok);
+    tulisLogTombol(buf);
+    return false;
+}
+
+static void pasangSemuaHookKamui(void* handle)
+{
+    const char* sDmg[] = {
+        "_ZN7CWeapon19GenerateDamageEventEP4CPedP7CEntity11eWeaponTypei14ePedPieceTypesi",
+        "_ZN7CWeapon19GenerateDamageEventEP4CPedP7CEntity11eWeaponTypej14ePedPieceTypesi"
+    };
+    const char* sCanDmg[]  = { "_ZN9CPhysical20CanPhysicalBeDamagedE11eWeaponTypePh" };
+    const char* sSector[]  = { "_ZN9CPhysical26ProcessCollisionSectorListEii" };
+    const char* sColEnt[]  = { "_ZN9CPhysical14ApplyCollisionEP7CEntityR9CColPointRf" };
+    const char* sColPhys[] = { "_ZN9CPhysical14ApplyCollisionEPS_R9CColPointRfS3_" };
+    const char* sColAlt[]  = { "_ZN9CPhysical17ApplyCollisionAltEP7CEntityR9CColPointRfR7CVectorS6_" };
+    const char* sGrav[]    = { "_ZN9CPhysical12ApplyGravityEv" };
+    const char* sPedOut[]  = { "_ZN4CPed28PositionAnyPedOutOfCollisionEv" };
+    const char* sAutoCol[] = { "_ZN11CAutomobile22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+    const char* sBikeCol[] = { "_ZN5CBike22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+    const char* sMonCol[]  = { "_ZN13CMonsterTruck22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+    const char* sTrlCol[]  = { "_ZN8CTrailer22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+    const char* sVehCol[]  = { "_ZN8CVehicle22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+
+    pasangSatuHookKamui(handle, "GenerateDamageEvent", sDmg, 2, Hook_GenerateDamageEvent, &Orig_GenerateDamageEvent);
+    pasangSatuHookKamui(handle, "CanPhysicalBeDamaged", sCanDmg, 1, Hook_CanPhysicalBeDamaged, &Orig_CanPhysicalBeDamaged);
+    pasangSatuHookKamui(handle, "ProcessColSectorList", sSector, 1, Hook_ProcessCollisionSectorList, &Orig_ProcessCollisionSector);
+    pasangSatuHookKamui(handle, "ApplyCollision(Ent)", sColEnt, 1, Hook_ApplyCollisionEnt, &Orig_ApplyCollisionEnt);
+    pasangSatuHookKamui(handle, "ApplyCollision(Phys)", sColPhys, 1, Hook_ApplyCollisionPhys, &Orig_ApplyCollisionPhys);
+    pasangSatuHookKamui(handle, "ApplyCollisionAlt", sColAlt, 1, Hook_ApplyCollisionAlt, &Orig_ApplyCollisionAlt);
+    pasangSatuHookKamui(handle, "ApplyGravity", sGrav, 1, Hook_ApplyGravity, &Orig_ApplyGravity);
+    pasangSatuHookKamui(handle, "PosPedOutOfCol", sPedOut, 1, Hook_PositionPedOutOfCollision, &Orig_PositionPedOutOfCollision);
+    pasangSatuHookKamui(handle, "AutoProcEntCol", sAutoCol, 1, Hook_AutoProcessEntCol, &Orig_AutoProcessEntCol);
+    pasangSatuHookKamui(handle, "BikeProcEntCol", sBikeCol, 1, Hook_BikeProcessEntCol, &Orig_BikeProcessEntCol);
+    pasangSatuHookKamui(handle, "MonsterProcEntCol", sMonCol, 1, Hook_MonsterProcessEntCol, &Orig_MonsterProcessEntCol);
+    pasangSatuHookKamui(handle, "TrailerProcEntCol", sTrlCol, 1, Hook_TrailerProcessEntCol, &Orig_TrailerProcessEntCol);
+    pasangSatuHookKamui(handle, "VehProcEntCol", sVehCol, 1, Hook_VehProcessEntCol, &Orig_VehProcessEntCol);
 }
 
 static void* ambilClumpCJAman(void* cj, bool catatLog)
@@ -2178,7 +2617,7 @@ static void prosesDragTombol()
     }
     else
     {
-        const KotakTombol* semuaKotak[JUMLAH_JUTSU] = { &gKotakSHN, &gKotakSNR, &gKotakKTN };
+        const KotakTombol* semuaKotak[JUMLAH_JUTSU] = { &gKotakSHN, &gKotakSNR, &gKotakKTN, &gKotakKMU };
         for (int i = 0; i < 5; ++i)
         {
             bool down = gFnTouchIsDown(i);
@@ -2256,7 +2695,8 @@ static void prosesProbeTouch(double sekarang)
 
             int hitIdx = -1;
             float bestDist2 = 1e30f;
-            const KotakTombol* semuaKotak[JUMLAH_JUTSU] = { &gKotakSHN, &gKotakSNR, &gKotakKTN };
+            const KotakTombol* semuaKotak[JUMLAH_JUTSU] = { &gKotakSHN, &gKotakSNR, &gKotakKTN, &gKotakKMU };
+
             for (int k = 0; k < JUMLAH_JUTSU; ++k)
             {
                 if ((mask & (1 << k)) == 0) continue;
@@ -2269,22 +2709,37 @@ static void prosesProbeTouch(double sekarang)
                 if (dist2 < bestDist2) { bestDist2 = dist2; hitIdx = k; }
             }
 
-            if (hitIdx >= 0)
+                        if (hitIdx >= 0)
             {
-                double cd = ambilCooldownJutsu(hitIdx);
-                double jedaMin = (cd > 0.06) ? cd : 0.06;
-                if (sekarangMs >= gCooldownSampaiMs[hitIdx].load() &&
-                    sekarang - gWaktuTouchTombol[hitIdx] >= jedaMin)
+                if (hitIdx == 3)
                 {
-                    std::int64_t cdMs = (cd > 0.0) ? static_cast<std::int64_t>(std::llround(cd * 1000.0)) : 0;
-                    gWaktuTouchTombol[hitIdx] = sekarang;
-                    gCooldownSampaiMs[hitIdx].store(sekarangMs + cdMs);
-                    gJumlahKetuk[hitIdx].fetch_add(1);
-                    if (gBisaDoVibro) aml->DoVibro(25);
+                    if (sekarang - gWaktuTouchTombol[3] >= 0.06)
+                    {
+                        gWaktuTouchTombol[3] = sekarang;
+                        gKamuiLastTouchHitMs.store(sekarangMs);
+                        gJumlahKetuk[3].fetch_add(1);
+                        if (gBisaDoVibro) aml->DoVibro(25);
+                        tulisLogTombol("TOUCH_HIT: KMU (multi-touch)");
+                        gMintaToggleKamui.store(true);
+                    }
+                }
+                else
+                {
+                    double cd = ambilCooldownJutsu(hitIdx);
+                    double jedaMin = (cd > 0.06) ? cd : 0.06;
+                    if (sekarangMs >= gCooldownSampaiMs[hitIdx].load() &&
+                        sekarang - gWaktuTouchTombol[hitIdx] >= jedaMin)
+                    {
+                        std::int64_t cdMs = (cd > 0.0) ? static_cast<std::int64_t>(std::llround(cd * 1000.0)) : 0;
+                        gWaktuTouchTombol[hitIdx] = sekarang;
+                        gCooldownSampaiMs[hitIdx].store(sekarangMs + cdMs);
+                        gJumlahKetuk[hitIdx].fetch_add(1);
+                        if (gBisaDoVibro) aml->DoVibro(25);
 
-                    if (hitIdx == 0)      { tulisLogTombol("TOUCH_HIT: SHN (multi-touch)"); gMintaShunshin.store(true); }
-                    else if (hitIdx == 1) { tulisLogTombol("TOUCH_HIT: SNR (multi-touch)"); gMintaShinra.store(true); }
-                    else if (hitIdx == 2) { tulisLogTombol("TOUCH_HIT: KTN (multi-touch)"); gMintaKaton.store(true); }
+                        if (hitIdx == 0)      { tulisLogTombol("TOUCH_HIT: SHN (multi-touch)"); gMintaShunshin.store(true); }
+                        else if (hitIdx == 1) { tulisLogTombol("TOUCH_HIT: SNR (multi-touch)"); gMintaShinra.store(true); }
+                        else if (hitIdx == 2) { tulisLogTombol("TOUCH_HIT: KTN (multi-touch)"); gMintaKaton.store(true); }
+                    }
                 }
             }
         }
@@ -2820,6 +3275,7 @@ static void prosesRantaiKaton(double sekarang)
 static int gPrevKotak[JUMLAH_JUTSU][4] = {
     { -1, -1, -1, -1 },
     { -1, -1, -1, -1 },
+    { -1, -1, -1, -1 },
     { -1, -1, -1, -1 }
 };
 static bool gSudahLogDecor = false;
@@ -3044,7 +3500,7 @@ static void pollTombolDiUI(void* /*data*/)
 
     // 3) Poll normal (rising-edge agar tahan tombol saat CD=0.0s tidak spam 35x)
     std::int64_t sekarangMs = waktuSekarangMs();
-    float cooldownJutsu[JUMLAH_JUTSU] = { gShunshin.cooldown, gShinra.cooldown, gKaton.cooldown };
+    float cooldownJutsu[JUMLAH_JUTSU] = { gShunshin.cooldown, gShinra.cooldown, gKaton.cooldown, 0.0f };
 
     for (int i = 0; i < JUMLAH_JUTSU; ++i)
     {
@@ -3087,6 +3543,30 @@ static void pollTombolDiUI(void* /*data*/)
             cekErrorJNI(env, "setChecked(false)");
         }
 
+        if (i == 3)
+        {
+            // Hindari echo rilis ToggleButton jika sentuhan jari sudah diproses oleh prosesProbeTouch
+            bool hanyaEchoRilis = (ditekan != JNI_TRUE && dicek == JNI_TRUE &&
+                                   (sekarangMs - gKamuiLastTouchHitMs.load() < 350));
+            if (picu && !hanyaEchoRilis)
+            {
+                int noKetuk = gJumlahKetuk[3].fetch_add(1) + 1;
+                if (gBisaDoVibro) aml->DoVibro(25);
+                gMintaToggleKamui.store(true);
+
+                char buf[120];
+                std::snprintf(buf, sizeof(buf), "TOMBOL DIKETUK: Kamui (toggle #%d)", noKetuk);
+                tulisLogTombol(buf);
+            }
+
+            int stateSekarang = gKamuiActive.load() ? 1 : 0;
+            if (stateSekarang != gKamuiVisualStateUi)
+            {
+                terapkanVisualKamuiDiUI(env, stateSekarang == 1);
+            }
+            continue;
+        }
+
         if (picu && sekarangMs >= gCooldownSampaiMs[i].load())
         {
             std::int64_t cdMs = (cooldownJutsu[i] > 0.0f)
@@ -3123,6 +3603,7 @@ static void pollTombolDiUI(void* /*data*/)
             {
                 setTeksTombol(env, btn, gLabelSiap[i]);
                 if (gMidSetAlpha) env->CallVoidMethod(btn, gMidSetAlpha, static_cast<jfloat>(gAlphaSiap));
+
             }
         }
     }
@@ -3615,6 +4096,35 @@ static void probeBlokStreaming()
         gWaktuHitTombol[2] = sekarang;
         mulaiKaton(sekarang);
     }
+    void* cjKamui = (gFnFindPlayerPed != nullptr) ? gFnFindPlayerPed(0) : nullptr;
+    if (gMintaToggleKamui.exchange(false))
+    {
+        OnKamuiButtonTap(sekarang, cjKamui);
+    }
+
+    if (gKamuiActive.load())
+    {
+        void* cachedPlayer = gKamuiPlayerPtr.load();
+        if (!gKamui.aktif || cjKamui == nullptr || (cachedPlayer != nullptr && cjKamui != cachedPlayer))
+        {
+            SetKamuiState(false, nullptr, "KAMUI: FORCE OFF (player invalid/respawn)");
+        }
+        else
+        {
+            gKamuiPlayerPtr.store(cjKamui);
+            bool inVeh = (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(0, false) != nullptr);
+            gKamuiInVehicle.store(inVeh);
+            if (!inVeh)
+            {
+                jagaBatasZKamui(cjKamui);
+            }
+            else
+            {
+                gKamuiHoldGround.store(false);
+            }
+        }
+    }
+
     prosesRantaiKaton(sekarang);
     prosesGelombangShinra(sekarang);
     prosesHapusAsapShinra(sekarang);
@@ -3792,7 +4302,8 @@ extern "C" void OnModLoad()
         return;
     }
 muatSimbolJurus(handleGTASA);
-
+    pasangSemuaHookKamui(handleGTASA);
+    
     uintptr_t addrProcess = aml->GetSym(handleGTASA, "_ZN5CGame7ProcessEv");
     if (addrProcess == 0)
     {
