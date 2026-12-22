@@ -1265,6 +1265,12 @@ static FnAddToMovingList   gFnAddToMovingList   = nullptr;
 static std::uintptr_t      gZtvTrain            = 0;
 static std::uintptr_t gZtvAutomobile = 0;
 static std::uintptr_t gZtvVehicle    = 0;
+static std::uintptr_t gZtvAutomobile = 0;
+static std::uintptr_t gZtvVehicle    = 0;
+static std::uintptr_t gZtvPed        = 0;
+static std::uintptr_t gZtvPlayerPed  = 0;
+static std::uintptr_t gZtvObject     = 0;
+
 
 
 static std::uintptr_t cariSimbolGTASA(void* handle, const char* nama)
@@ -1864,6 +1870,12 @@ static void muatSimbolJurus(void* handle)
     const char* sZtvVeh[]  = { "_ZTV8CVehicle" };
     gZtvAutomobile = cariSimbolPilih(handle, "ZTV_CAutomobile", sZtvAuto, 1);
     gZtvVehicle    = cariSimbolPilih(handle, "ZTV_CVehicle", sZtvVeh, 1);
+        const char* sZtvPed[]       = { "_ZTV4CPed" };
+    const char* sZtvPlayerPed[] = { "_ZTV10CPlayerPed" };
+    const char* sZtvObj[]       = { "_ZTV7CObject" };
+    gZtvPed       = cariSimbolPilih(handle, "ZTV_CPed", sZtvPed, 1);
+    gZtvPlayerPed = cariSimbolPilih(handle, "ZTV_CPlayerPed", sZtvPlayerPed, 1);
+    gZtvObject    = cariSimbolPilih(handle, "ZTV_CObject", sZtvObj, 1);
     
     dumpSimbolAnimGTASA();
 
@@ -1944,46 +1956,88 @@ static bool bacaMemAman(std::uintptr_t addr, void* outBuf, std::size_t len)
     close(pfd[1]);
     return ok;
 } 
+
 // =======================================================
-// 5C. KAMUI (PURE TOGGLE ON/OFF, DEBOUNCE 0.06s)
+// 5C. KAMUI OBITO v2 (HYBRID NORMAL-FILTER + 1-WAY DAMAGE)
 // =======================================================
 static constexpr float kKamuiPedCenterOffset = 1.0f;
-static constexpr float kKamuiRayUp           = 0.35f;
-static constexpr float kKamuiStepUpMax       = 0.45f;
+static constexpr float kKamuiRayUp           = 0.50f;
+static constexpr float kKamuiStepUpMax       = 0.55f;
+static constexpr float kKamuiSinkTolerance   = 0.15f;
+static constexpr float kKamuiFloorNormalMinZ = 0.50f;  // ~cos(60°): lantai/tangga/ramp tetap solid
+static constexpr float kKamuiPointMaxRelZ    = -0.15f; // kontak setinggi pinggang ke atas (dinding/pagar) dibuang
+static constexpr bool  kKamuiSkipProcShift   = true;   // cegah dinding tipis/tebal mendorong CJ balik keluar
 
 static std::atomic<void*> gKamuiPlayerPtr(nullptr);
 static std::atomic<bool>  gKamuiInVehicle(false);
 static std::atomic<bool>  gKamuiHoldGround(false);
+static std::atomic<int>   gKamuiTransitionGrace(0);
 static bool               gKamuiAdaGroundZ  = false;
 static float              gKamuiLastGroundZ = 0.0f;
 
+// CColPoint tanpa pointer: ukuran identik 0x2C (44 byte) pada ARM64
+struct CColPoint
+{
+    CVector      m_vecPoint;        // 0x00
+    float        m_fPad0;           // 0x0C
+    CVector      m_vecNormal;       // 0x10
+    float        m_fPad1;           // 0x1C
+    std::uint8_t m_nSurfaceTypeA;   // 0x20
+    std::uint8_t m_nPieceTypeA;     // 0x21
+    std::uint8_t m_nLightingA;      // 0x22
+    std::uint8_t m_nSurfaceTypeB;   // 0x23
+    std::uint8_t m_nPieceTypeB;     // 0x24
+    std::uint8_t m_nLightingB;      // 0x25
+    std::uint8_t m_nPad2[2];        // 0x26
+    float        m_fDepth;          // 0x28
+};
+static_assert(sizeof(CColPoint) == 0x2C, "Ukuran CColPoint harus 0x2C byte");
+
 using FnCanPhysicalBeDamaged      = bool (*)(void*, int, std::uint8_t*);
 using FnProcessCollisionSector    = bool (*)(void*, int, int);
+using FnProcessShiftSector        = bool (*)(void*, int, int);
 using FnApplyCollisionEnt         = bool (*)(void*, void*, void*, float*);
 using FnApplyCollisionPhys        = bool (*)(void*, void*, void*, float*, float*);
 using FnApplyCollisionAlt         = bool (*)(void*, void*, void*, float*, CVector*, CVector*);
 using FnApplyGravity              = void (*)(void*);
 using FnPositionPedOutOfCollision = bool (*)(void*);
-using FnVehProcessEntityCollision = int  (*)(void*, void*, void*);
+using FnEntityProcessCollision    = int  (*)(void*, void*, CColPoint*);
 
 static FnGenerateDamageEvent       Orig_GenerateDamageEvent       = nullptr;
 static FnCanPhysicalBeDamaged      Orig_CanPhysicalBeDamaged      = nullptr;
 static FnProcessCollisionSector    Orig_ProcessCollisionSector    = nullptr;
+static FnProcessShiftSector        Orig_ProcessShiftSector        = nullptr;
 static FnApplyCollisionEnt         Orig_ApplyCollisionEnt         = nullptr;
 static FnApplyCollisionPhys        Orig_ApplyCollisionPhys        = nullptr;
 static FnApplyCollisionAlt         Orig_ApplyCollisionAlt         = nullptr;
 static FnApplyGravity              Orig_ApplyGravity              = nullptr;
 static FnPositionPedOutOfCollision Orig_PositionPedOutOfCollision = nullptr;
-static FnVehProcessEntityCollision Orig_AutoProcessEntCol         = nullptr;
-static FnVehProcessEntityCollision Orig_BikeProcessEntCol         = nullptr;
-static FnVehProcessEntityCollision Orig_MonsterProcessEntCol      = nullptr;
-static FnVehProcessEntityCollision Orig_TrailerProcessEntCol      = nullptr;
-static FnVehProcessEntityCollision Orig_VehProcessEntCol          = nullptr;
+static FnEntityProcessCollision    Orig_PedProcessEntCol          = nullptr;
+static FnEntityProcessCollision    Orig_PhysProcessEntCol         = nullptr;
+static FnEntityProcessCollision    Orig_AutoProcessEntCol         = nullptr;
+static FnEntityProcessCollision    Orig_BikeProcessEntCol         = nullptr;
+static FnEntityProcessCollision    Orig_MonsterProcessEntCol      = nullptr;
+static FnEntityProcessCollision    Orig_TrailerProcessEntCol      = nullptr;
+static FnEntityProcessCollision    Orig_VehProcessEntCol          = nullptr;
 
 static inline void* ambilCJAktifKamui()
 {
     if (gFnFindPlayerPed != nullptr) return gFnFindPlayerPed(0);
     return gKamuiPlayerPtr.load();
+}
+
+static inline bool apakahKamuiPhasingAktif()
+{
+    return gKamuiActive.load() || (gKamuiTransitionGrace.load() > 0);
+}
+
+static inline bool apakahVtableCepat(void* ent, std::uintptr_t ztvBase)
+{
+    if (ent == nullptr || ztvBase == 0) return false;
+    std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(ent);
+    if ((addr & 7u) != 0 || (addr & 0x00FFFFFFFFFFFFFFULL) <= 0x10000ULL) return false;
+    std::uintptr_t vptr = *reinterpret_cast<const std::uintptr_t*>(ent);
+    return (vptr > ztvBase && vptr <= ztvBase + 0x40);
 }
 
 static bool apakahVtableAman(void* ent, std::uintptr_t ztvBase)
@@ -1997,6 +2051,19 @@ static bool apakahVtableAman(void* ent, std::uintptr_t ztvBase)
 static bool apakahKendaraanKamui(void* ent)
 {
     if (ent == nullptr) return false;
+    return apakahVtableCepat(ent, gZtvAutomobile) ||
+           apakahVtableCepat(ent, gZtvVehicle) ||
+           apakahVtableCepat(ent, gZtvBike) ||
+           apakahVtableCepat(ent, gZtvBmx) ||
+           apakahVtableCepat(ent, gZtvBoat) ||
+           apakahVtableCepat(ent, gZtvHeli) ||
+           apakahVtableCepat(ent, gZtvPlane) ||
+           apakahVtableCepat(ent, gZtvTrain);
+}
+
+static bool apakahKendaraanKamuiAman(void* ent)
+{
+    if (ent == nullptr) return false;
     return apakahVtableAman(ent, gZtvAutomobile) ||
            apakahVtableAman(ent, gZtvVehicle) ||
            apakahVtableAman(ent, gZtvBike) ||
@@ -2007,7 +2074,19 @@ static bool apakahKendaraanKamui(void* ent)
            apakahVtableAman(ent, gZtvTrain);
 }
 
-// Menulis Z langsung ke m_placement / m_matrix hanya bila terverifikasi cocok dengan FindPlayerCoors(0)
+static bool apakahPedKamui(void* ent)
+{
+    if (ent == nullptr) return false;
+    return apakahVtableCepat(ent, gZtvPed) || apakahVtableCepat(ent, gZtvPlayerPed);
+}
+
+static bool apakahObjekKamui(void* ent)
+{
+    if (ent == nullptr) return false;
+    return apakahVtableCepat(ent, gZtvObject);
+}
+
+// Menulis Z langsung ke m_placement / m_matrix hanya bila cocok dengan FindPlayerCoors(0)
 static bool tulisPosisiZCJAman(void* cj, const CVector& posRef, float targetZ)
 {
     if (cj == nullptr) return false;
@@ -2045,6 +2124,48 @@ static bool tulisPosisiZCJAman(void* cj, const CVector& posRef, float targetZ)
     return updated;
 }
 
+static bool apakahKontakLantaiWalkable(const CColPoint* cp, const CVector& cjPos, bool normalDariCJ)
+{
+    if (cp == nullptr) return false;
+    float nz = normalDariCJ ? cp->m_vecNormal.z : -cp->m_vecNormal.z;
+    if (!std::isfinite(nz) || !std::isfinite(cp->m_vecPoint.z)) return false;
+
+    bool isWalkableNormal = (nz > kKamuiFloorNormalMinZ);
+    bool isBelowWaist     = (cp->m_vecPoint.z < (cjPos.z + kKamuiPointMaxRelZ));
+    return isWalkableNormal && isBelowWaist;
+}
+
+static int filterWallColPoints(void* cj, CColPoint* colPoints, int count, bool selfIsCj)
+{
+    if (colPoints == nullptr || count <= 0) return 0;
+    if (count > 32) count = 32;
+
+    CVector cjPos = { 0.0f, 0.0f, 0.0f };
+    bool punyaPos = (cj != nullptr && gFnFindPlayerCoors != nullptr);
+    if (punyaPos)
+    {
+        cjPos = gFnFindPlayerCoors(0);
+        if (!std::isfinite(cjPos.x) || !std::isfinite(cjPos.y) || !std::isfinite(cjPos.z))
+            punyaPos = false;
+    }
+
+    int kept = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        const CColPoint& cp = colPoints[i];
+        float nz = selfIsCj ? cp.m_vecNormal.z : -cp.m_vecNormal.z;
+        bool isWalkableNormal = std::isfinite(nz) && (nz > kKamuiFloorNormalMinZ);
+        bool isBelowWaist = (!punyaPos) || (std::isfinite(cp.m_vecPoint.z) &&
+                                            cp.m_vecPoint.z < (cjPos.z + kKamuiPointMaxRelZ));
+        if (isWalkableNormal && isBelowWaist)
+        {
+            if (kept != i) colPoints[kept] = cp;
+            ++kept;
+        }
+    }
+    return kept;
+}
+
 static void SetKamuiState(bool enable, void* player, const char* alasan = nullptr)
 {
     bool prev = gKamuiActive.load();
@@ -2066,6 +2187,7 @@ static void SetKamuiState(bool enable, void* player, const char* alasan = nullpt
 
     if (enable)
     {
+        gKamuiTransitionGrace.store(0);
         gKamuiPlayerPtr.store(player);
         bool inVeh = (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(0, false) != nullptr);
         gKamuiInVehicle.store(inVeh);
@@ -2078,22 +2200,45 @@ static void SetKamuiState(bool enable, void* player, const char* alasan = nullpt
                 gKamuiAdaGroundZ  = true;
             }
         }
-        tulisLogTombol(alasan != nullptr ? alasan : "KAMUI: ON");
+        tulisLogTombol(alasan != nullptr ? alasan : "KAMUI v2: ON (Hybrid Phasing + 1-Way Damage)");
     }
     else
     {
-        // Full vanish: langsung lepas semua override di frame yang sama
+        // Koreksi posisi anti-tenggelam instan sebelum kolisi penuh pulih
+        void* cj = (player != nullptr) ? player : ambilCJAktifKamui();
+        if (cj != nullptr && gFnFindPlayerCoors != nullptr && gFnFindGroundZ3D != nullptr)
+        {
+            CVector pos = gFnFindPlayerCoors(0);
+            bool adaTanah = false;
+            void* entTanah = nullptr;
+            float gz = gFnFindGroundZ3D(pos.x, pos.y, pos.z + 1.0f, &adaTanah, &entTanah);
+            if (adaTanah && std::isfinite(gz) &&
+                (entTanah == nullptr || !apakahKendaraanKamuiAman(entTanah)))
+            {
+                float minZ = gz + kKamuiPedCenterOffset;
+                if (pos.z < minZ - kKamuiSinkTolerance)
+                {
+                    if (!tulisPosisiZCJAman(cj, pos, minZ) && gFnTeleport != nullptr)
+                    {
+                        CVector pFix = { pos.x, pos.y, minZ };
+                        gFnTeleport(cj, pFix, 0);
+                    }
+                }
+            }
+        }
+
+        // Beri tenggang kolisi 10 frame agar CJ tidak terlempar bila OFF di tepi dinding/kendaraan
+        gKamuiTransitionGrace.store(10);
         gKamuiInVehicle.store(false);
         gKamuiPlayerPtr.store(nullptr);
         gKamuiAdaGroundZ  = false;
         gKamuiLastGroundZ = 0.0f;
-        tulisLogTombol(alasan != nullptr ? alasan : "KAMUI: OFF");
+        tulisLogTombol(alasan != nullptr ? alasan : "KAMUI v2: OFF (Kolisi normal dipulihkan)");
     }
 }
 
 static void OnKamuiButtonTap(double nowSec, void* player)
 {
-    // Murni anti double-tap 0.06 detik (bukan cooldown pemakaian)
     if (nowSec - gLastKamuiToggle < 0.06) return;
     gLastKamuiToggle = nowSec;
 
@@ -2125,9 +2270,9 @@ static void jagaBatasZKamui(void* cj)
         gz = gFnFindGroundZ3D(pos.x, pos.y, pos.z + kKamuiRayUp, &adaTanah, &entTanah);
         if (adaTanah && std::isfinite(gz))
         {
-            bool entKendaraan = (entTanah != nullptr) && apakahKendaraanKamui(entTanah);
+            bool entKendaraan = (entTanah != nullptr) && apakahKendaraanKamuiAman(entTanah);
             bool loncatAtap   = (gKamuiAdaGroundZ && gz > gKamuiLastGroundZ + kKamuiStepUpMax &&
-                                 (gz + kKamuiPedCenterOffset) > pos.z + 0.35f);
+                                 (gz + kKamuiPedCenterOffset) > pos.z + 0.40f);
             if (!entKendaraan && !loncatAtap)
             {
                 groundValid = true;
@@ -2152,9 +2297,10 @@ static void jagaBatasZKamui(void* cj)
     }
 
     float minZ = gz + kKamuiPedCenterOffset;
-    gKamuiHoldGround.store(pos.z <= minZ + 0.15f);
+    bool tenggelam = (pos.z < minZ - kKamuiSinkTolerance);
+    gKamuiHoldGround.store(tenggelam);
 
-    if (pos.z < minZ)
+    if (tenggelam)
     {
         if (!tulisPosisiZCJAman(cj, pos, minZ) && gFnTeleport != nullptr)
         {
@@ -2164,7 +2310,7 @@ static void jagaBatasZKamui(void* cj)
     }
 }
 
-// --- 2 Hook Kekebalan Satu Arah ---
+// --- 2 Hook Kekebalan Satu Arah (Damage dari CJ ke Peds TETAP AKTIF 100%) ---
 static void Hook_GenerateDamageEvent(void* victim, void* creator, int weaponType,
                                      int damageFactor, int pedPiece, int direction)
 {
@@ -2183,27 +2329,52 @@ static bool Hook_CanPhysicalBeDamaged(void* thisPhys, int weaponType, std::uint8
         : true;
 }
 
-// --- Hook Tembus Dinding, Kendaraan, & Penahan Lantai ---
+// --- ProcessCollisionSectorList tetap diteruskan agar bIsStanding & lantai terjaga ---
 static bool Hook_ProcessCollisionSectorList(void* thisPhys, int sectorX, int sectorY)
 {
-    if (gKamuiActive.load() && !gKamuiInVehicle.load() &&
-        thisPhys != nullptr && thisPhys == ambilCJAktifKamui())
-    {
-        return false;
-    }
     return (Orig_ProcessCollisionSector != nullptr)
         ? Orig_ProcessCollisionSector(thisPhys, sectorX, sectorY)
         : false;
 }
 
+// --- ProcessShiftSectorList: cegah overlap dinding mendorong CJ balik ---
+static bool Hook_ProcessShiftSectorList(void* thisPhys, int sectorX, int sectorY)
+{
+    if (kKamuiSkipProcShift && apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() &&
+        thisPhys != nullptr && thisPhys == ambilCJAktifKamui())
+    {
+        return false;
+    }
+    return (Orig_ProcessShiftSector != nullptr)
+        ? Orig_ProcessShiftSector(thisPhys, sectorX, sectorY)
+        : false;
+}
+
+// --- Hybrid Normal-Filter untuk ApplyCollision (Ent / Phys / Alt) ---
+static bool harusAbaikanKolisiKamui(void* thisPhys, void* otherEnt, const void* colPoint)
+{
+    if (!apakahKamuiPhasingAktif() || gKamuiInVehicle.load()) return false;
+    void* cj = ambilCJAktifKamui();
+    if (cj == nullptr || (thisPhys != cj && otherEnt != cj)) return false;
+
+    bool thisIsCj = (thisPhys == cj);
+    void* lawan   = thisIsCj ? otherEnt : thisPhys;
+
+    // Kendaraan & peds selalu tembus total
+    if (apakahKendaraanKamui(lawan) || apakahPedKamui(lawan)) return true;
+
+    // Untuk gedung & objek statis: tahan lantai/tangga/ramp, tembus dinding/tiang/pagar
+    if (colPoint == nullptr || gFnFindPlayerCoors == nullptr) return false;
+    CVector cjPos = gFnFindPlayerCoors(0);
+    if (!std::isfinite(cjPos.z)) return false;
+
+    const CColPoint* cp = static_cast<const CColPoint*>(colPoint);
+    return !apakahKontakLantaiWalkable(cp, cjPos, thisIsCj);
+}
+
 static bool Hook_ApplyCollisionEnt(void* thisPhys, void* otherEnt, void* colPoint, float* impulse)
 {
-    if (gKamuiActive.load() && !gKamuiInVehicle.load())
-    {
-        void* cj = ambilCJAktifKamui();
-        if (cj != nullptr && (thisPhys == cj || otherEnt == cj))
-            return false;
-    }
+    if (harusAbaikanKolisiKamui(thisPhys, otherEnt, colPoint)) return false;
     return (Orig_ApplyCollisionEnt != nullptr)
         ? Orig_ApplyCollisionEnt(thisPhys, otherEnt, colPoint, impulse)
         : false;
@@ -2211,12 +2382,7 @@ static bool Hook_ApplyCollisionEnt(void* thisPhys, void* otherEnt, void* colPoin
 
 static bool Hook_ApplyCollisionPhys(void* thisPhys, void* otherPhys, void* colPoint, float* f1, float* f2)
 {
-    if (gKamuiActive.load() && !gKamuiInVehicle.load())
-    {
-        void* cj = ambilCJAktifKamui();
-        if (cj != nullptr && (thisPhys == cj || otherPhys == cj))
-            return false;
-    }
+    if (harusAbaikanKolisiKamui(thisPhys, otherPhys, colPoint)) return false;
     return (Orig_ApplyCollisionPhys != nullptr)
         ? Orig_ApplyCollisionPhys(thisPhys, otherPhys, colPoint, f1, f2)
         : false;
@@ -2225,12 +2391,7 @@ static bool Hook_ApplyCollisionPhys(void* thisPhys, void* otherPhys, void* colPo
 static bool Hook_ApplyCollisionAlt(void* thisPhys, void* otherEnt, void* colPoint,
                                    float* impulse, CVector* moveSpeed, CVector* turnSpeed)
 {
-    if (gKamuiActive.load() && !gKamuiInVehicle.load())
-    {
-        void* cj = ambilCJAktifKamui();
-        if (cj != nullptr && (thisPhys == cj || otherEnt == cj))
-            return false;
-    }
+    if (harusAbaikanKolisiKamui(thisPhys, otherEnt, colPoint)) return false;
     return (Orig_ApplyCollisionAlt != nullptr)
         ? Orig_ApplyCollisionAlt(thisPhys, otherEnt, colPoint, impulse, moveSpeed, turnSpeed)
         : false;
@@ -2238,6 +2399,7 @@ static bool Hook_ApplyCollisionAlt(void* thisPhys, void* otherEnt, void* colPoin
 
 static void Hook_ApplyGravity(void* thisPhys)
 {
+    // Hanya tahan gravitasi bila CJ benar-benar mulai menembus di bawah tanah valid
     if (gKamuiActive.load() && !gKamuiInVehicle.load() && gKamuiHoldGround.load() &&
         thisPhys != nullptr && thisPhys == ambilCJAktifKamui())
     {
@@ -2248,7 +2410,7 @@ static void Hook_ApplyGravity(void* thisPhys)
 
 static bool Hook_PositionPedOutOfCollision(void* thisPed)
 {
-    if (gKamuiActive.load() && !gKamuiInVehicle.load() &&
+    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() &&
         thisPed != nullptr && thisPed == ambilCJAktifKamui())
     {
         return false;
@@ -2258,33 +2420,72 @@ static bool Hook_PositionPedOutOfCollision(void* thisPed)
         : false;
 }
 
-static int Hook_AutoProcessEntCol(void* self, void* other, void* cp)
+// --- Hybrid Filter pada ProcessEntityCollision (Ped, Phys, Kendaraan) ---
+static int tanganiEntityProcessCol(FnEntityProcessCollision origFn, void* self, void* other, CColPoint* colPoints)
 {
-    if (gKamuiActive.load() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
+    if (origFn == nullptr) return 0;
+
+    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load())
+    {
+        void* cj = ambilCJAktifKamui();
+        if (cj != nullptr && (self == cj || other == cj))
+        {
+            bool selfIsCj = (self == cj);
+            void* lawan   = selfIsCj ? other : self;
+
+            // Tembus total terhadap sesama peds & seluruh kendaraan
+            if (apakahPedKamui(lawan) || apakahKendaraanKamui(lawan))
+                return 0;
+
+            int count = origFn(self, other, colPoints);
+            if (count <= 0) return count;
+
+            // Bila objek dinamis/gedung: buang kontak dinding, sisakan lantai/tangga/ramp
+            if (colPoints != nullptr && (!apakahObjekKamui(lawan) || count > 0))
+            {
+                return filterWallColPoints(cj, colPoints, count, selfIsCj);
+            }
+            return count;
+        }
+    }
+    return origFn(self, other, colPoints);
+}
+
+static int Hook_PedProcessEntCol(void* self, void* other, CColPoint* cp)
+{
+    return tanganiEntityProcessCol(Orig_PedProcessEntCol, self, other, cp);
+}
+static int Hook_PhysProcessEntCol(void* self, void* other, CColPoint* cp)
+{
+    return tanganiEntityProcessCol(Orig_PhysProcessEntCol, self, other, cp);
+}
+static int Hook_AutoProcessEntCol(void* self, void* other, CColPoint* cp)
+{
+    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
         return 0;
     return Orig_AutoProcessEntCol ? Orig_AutoProcessEntCol(self, other, cp) : 0;
 }
-static int Hook_BikeProcessEntCol(void* self, void* other, void* cp)
+static int Hook_BikeProcessEntCol(void* self, void* other, CColPoint* cp)
 {
-    if (gKamuiActive.load() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
+    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
         return 0;
     return Orig_BikeProcessEntCol ? Orig_BikeProcessEntCol(self, other, cp) : 0;
 }
-static int Hook_MonsterProcessEntCol(void* self, void* other, void* cp)
+static int Hook_MonsterProcessEntCol(void* self, void* other, CColPoint* cp)
 {
-    if (gKamuiActive.load() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
+    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
         return 0;
     return Orig_MonsterProcessEntCol ? Orig_MonsterProcessEntCol(self, other, cp) : 0;
 }
-static int Hook_TrailerProcessEntCol(void* self, void* other, void* cp)
+static int Hook_TrailerProcessEntCol(void* self, void* other, CColPoint* cp)
 {
-    if (gKamuiActive.load() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
+    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
         return 0;
     return Orig_TrailerProcessEntCol ? Orig_TrailerProcessEntCol(self, other, cp) : 0;
 }
-static int Hook_VehProcessEntCol(void* self, void* other, void* cp)
+static int Hook_VehProcessEntCol(void* self, void* other, CColPoint* cp)
 {
-    if (gKamuiActive.load() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
+    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
         return 0;
     return Orig_VehProcessEntCol ? Orig_VehProcessEntCol(self, other, cp) : 0;
 }
@@ -2336,30 +2537,36 @@ static void pasangSemuaHookKamui(void* handle)
     };
     const char* sCanDmg[]  = { "_ZN9CPhysical20CanPhysicalBeDamagedE11eWeaponTypePh" };
     const char* sSector[]  = { "_ZN9CPhysical26ProcessCollisionSectorListEii" };
+    const char* sShift[]   = { "_ZN9CPhysical22ProcessShiftSectorListEii" };
     const char* sColEnt[]  = { "_ZN9CPhysical14ApplyCollisionEP7CEntityR9CColPointRf" };
     const char* sColPhys[] = { "_ZN9CPhysical14ApplyCollisionEPS_R9CColPointRfS3_" };
     const char* sColAlt[]  = { "_ZN9CPhysical17ApplyCollisionAltEP7CEntityR9CColPointRfR7CVectorS6_" };
     const char* sGrav[]    = { "_ZN9CPhysical12ApplyGravityEv" };
     const char* sPedOut[]  = { "_ZN4CPed28PositionAnyPedOutOfCollisionEv" };
+    const char* sPedCol[]  = { "_ZN4CPed22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+    const char* sPhysCol[] = { "_ZN9CPhysical22ProcessEntityCollisionEP7CEntityP9CColPoint" };
     const char* sAutoCol[] = { "_ZN11CAutomobile22ProcessEntityCollisionEP7CEntityP9CColPoint" };
     const char* sBikeCol[] = { "_ZN5CBike22ProcessEntityCollisionEP7CEntityP9CColPoint" };
     const char* sMonCol[]  = { "_ZN13CMonsterTruck22ProcessEntityCollisionEP7CEntityP9CColPoint" };
     const char* sTrlCol[]  = { "_ZN8CTrailer22ProcessEntityCollisionEP7CEntityP9CColPoint" };
     const char* sVehCol[]  = { "_ZN8CVehicle22ProcessEntityCollisionEP7CEntityP9CColPoint" };
 
-    pasangSatuHookKamui(handle, "GenerateDamageEvent", sDmg, 2, Hook_GenerateDamageEvent, &Orig_GenerateDamageEvent);
-    pasangSatuHookKamui(handle, "CanPhysicalBeDamaged", sCanDmg, 1, Hook_CanPhysicalBeDamaged, &Orig_CanPhysicalBeDamaged);
-    pasangSatuHookKamui(handle, "ProcessColSectorList", sSector, 1, Hook_ProcessCollisionSectorList, &Orig_ProcessCollisionSector);
-    pasangSatuHookKamui(handle, "ApplyCollision(Ent)", sColEnt, 1, Hook_ApplyCollisionEnt, &Orig_ApplyCollisionEnt);
-    pasangSatuHookKamui(handle, "ApplyCollision(Phys)", sColPhys, 1, Hook_ApplyCollisionPhys, &Orig_ApplyCollisionPhys);
-    pasangSatuHookKamui(handle, "ApplyCollisionAlt", sColAlt, 1, Hook_ApplyCollisionAlt, &Orig_ApplyCollisionAlt);
-    pasangSatuHookKamui(handle, "ApplyGravity", sGrav, 1, Hook_ApplyGravity, &Orig_ApplyGravity);
-    pasangSatuHookKamui(handle, "PosPedOutOfCol", sPedOut, 1, Hook_PositionPedOutOfCollision, &Orig_PositionPedOutOfCollision);
-    pasangSatuHookKamui(handle, "AutoProcEntCol", sAutoCol, 1, Hook_AutoProcessEntCol, &Orig_AutoProcessEntCol);
-    pasangSatuHookKamui(handle, "BikeProcEntCol", sBikeCol, 1, Hook_BikeProcessEntCol, &Orig_BikeProcessEntCol);
-    pasangSatuHookKamui(handle, "MonsterProcEntCol", sMonCol, 1, Hook_MonsterProcessEntCol, &Orig_MonsterProcessEntCol);
-    pasangSatuHookKamui(handle, "TrailerProcEntCol", sTrlCol, 1, Hook_TrailerProcessEntCol, &Orig_TrailerProcessEntCol);
-    pasangSatuHookKamui(handle, "VehProcEntCol", sVehCol, 1, Hook_VehProcessEntCol, &Orig_VehProcessEntCol);
+    pasangSatuHookKamui(handle, "GenerateDamageEvent",  sDmg,     2, Hook_GenerateDamageEvent,        &Orig_GenerateDamageEvent);
+    pasangSatuHookKamui(handle, "CanPhysicalBeDamaged", sCanDmg,  1, Hook_CanPhysicalBeDamaged,       &Orig_CanPhysicalBeDamaged);
+    pasangSatuHookKamui(handle, "ProcessColSectorList", sSector,  1, Hook_ProcessCollisionSectorList, &Orig_ProcessCollisionSector);
+    pasangSatuHookKamui(handle, "ProcessShiftSecList",  sShift,   1, Hook_ProcessShiftSectorList,     &Orig_ProcessShiftSector);
+    pasangSatuHookKamui(handle, "ApplyCollision(Ent)",  sColEnt,  1, Hook_ApplyCollisionEnt,          &Orig_ApplyCollisionEnt);
+    pasangSatuHookKamui(handle, "ApplyCollision(Phys)", sColPhys, 1, Hook_ApplyCollisionPhys,         &Orig_ApplyCollisionPhys);
+    pasangSatuHookKamui(handle, "ApplyCollisionAlt",    sColAlt,  1, Hook_ApplyCollisionAlt,          &Orig_ApplyCollisionAlt);
+    pasangSatuHookKamui(handle, "ApplyGravity",         sGrav,    1, Hook_ApplyGravity,               &Orig_ApplyGravity);
+    pasangSatuHookKamui(handle, "PosPedOutOfCol",       sPedOut,  1, Hook_PositionPedOutOfCollision,  &Orig_PositionPedOutOfCollision);
+    pasangSatuHookKamui(handle, "PedProcEntCol",        sPedCol,  1, Hook_PedProcessEntCol,           &Orig_PedProcessEntCol);
+    pasangSatuHookKamui(handle, "PhysProcEntCol",       sPhysCol, 1, Hook_PhysProcessEntCol,          &Orig_PhysProcessEntCol);
+    pasangSatuHookKamui(handle, "AutoProcEntCol",       sAutoCol, 1, Hook_AutoProcessEntCol,          &Orig_AutoProcessEntCol);
+    pasangSatuHookKamui(handle, "BikeProcEntCol",       sBikeCol, 1, Hook_BikeProcessEntCol,          &Orig_BikeProcessEntCol);
+    pasangSatuHookKamui(handle, "MonsterProcEntCol",    sMonCol,  1, Hook_MonsterProcessEntCol,       &Orig_MonsterProcessEntCol);
+    pasangSatuHookKamui(handle, "TrailerProcEntCol",    sTrlCol,  1, Hook_TrailerProcessEntCol,       &Orig_TrailerProcessEntCol);
+    pasangSatuHookKamui(handle, "VehProcEntCol",        sVehCol,  1, Hook_VehProcessEntCol,           &Orig_VehProcessEntCol);
 }
 
 static void* ambilClumpCJAman(void* cj, bool catatLog)
@@ -4116,7 +4323,11 @@ static void probeBlokStreaming()
     {
         OnKamuiButtonTap(sekarang, cjKamui);
     }
-
+    int grace = gKamuiTransitionGrace.load();
+    if (grace > 0)
+    {
+        gKamuiTransitionGrace.store(grace - 1);
+    }
     if (gKamuiActive.load())
     {
         void* cachedPlayer = gKamuiPlayerPtr.load();
