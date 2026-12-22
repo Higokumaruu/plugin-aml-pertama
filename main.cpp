@@ -97,25 +97,66 @@ static const uint32_t gWarnaGaris[JUMLAH_JUTSU]     = { 0xFF38BDF8u, 0xFFA78BFAu
 static std::atomic<bool> gTombolDibuat(false);
 static std::atomic<bool> gTaskSedangJalan(false);
 static bool gSudahLogTungguActivity = false;
+static bool gSudahLogTungguToken = false;
 
-static double gCooldownSampai[JUMLAH_JUTSU] = { 0.0, 0.0, 0.0 };
+static std::atomic<std::int64_t> gCooldownSampaiMs[JUMLAH_JUTSU];
 static int gDetikTerakhir[JUMLAH_JUTSU] = { 0, 0, 0 };
-static int gJumlahKetuk[JUMLAH_JUTSU] = { 0, 0, 0 };
+static std::atomic<int> gJumlahKetuk[JUMLAH_JUTSU];
 static double gWaktuCobaBuat = 0.0;
 static double gWaktuPollTerakhir = 0.0;
 static bool gGameLoopPernahJalan = false;
 
+// State bersama drag button & WindowManager (C++11 safe)
+static std::atomic<bool> gDragModeAktif(false);
+static std::atomic<bool> gSedangDragAtomic(false);
+static std::atomic<bool> gMintaKunciModeGeser(false);
+static std::atomic<int>  gMaskTombolAktif(0);
+static std::atomic<int>  gPosBtnX[JUMLAH_JUTSU];
+static std::atomic<int>  gPosBtnY[JUMLAH_JUTSU];
+static std::atomic<int>  gPerluUpdatePosMask(0);
+static std::atomic<int>  gLayarW(2400);
+static std::atomic<int>  gLayarH(1080);
+static std::atomic<int>  gUkuranBtnPx(130);
+
 // Referensi & method ID JNI (hanya disentuh di UI thread)
-static jobject gActivityRef = nullptr;
-static jobject gContainerRef = nullptr;
-static jobject gBtnRef[JUMLAH_JUTSU] = { nullptr, nullptr, nullptr };
+static bool      gPakaiWindowManager = false;
+static jobject   gActivityRef = nullptr;
+static jobject   gWmRef = nullptr;
+static jobject   gContainerRef = nullptr; // fallback FrameLayout
+static jobject   gBtnRef[JUMLAH_JUTSU] = { nullptr, nullptr, nullptr };
+static jobject   gBtnWmParamsRef[JUMLAH_JUTSU] = { nullptr, nullptr, nullptr };
+static jobject   gSaveBtnRef = nullptr;
+static jobject   gSaveWmParamsRef = nullptr;
+
 static jmethodID gMidIsChecked = nullptr;
 static jmethodID gMidSetChecked = nullptr;
+static jmethodID gMidIsPressed = nullptr;
 static jmethodID gMidSetText = nullptr;
 static jmethodID gMidSetTextOn = nullptr;
 static jmethodID gMidSetTextOff = nullptr;
 static jmethodID gMidSetAlpha = nullptr;
+static jmethodID gMidSetBackground = nullptr;
+static jmethodID gMidSetClickable = nullptr;
+static jmethodID gMidSetLongClickable = nullptr;
+static jmethodID gMidWmUpdateLayout = nullptr;
+static jmethodID gMidWmRemoveView = nullptr;
+static jmethodID gMidGetLP = nullptr;
+static jmethodID gMidSetLP = nullptr;
+static jmethodID gMidFlpSetMargins = nullptr;
+static jfieldID  gFidLpX = nullptr;
+static jfieldID  gFidLpY = nullptr;
+static jfieldID  gFidLpFlags = nullptr;
+
+static jint  gFlagNotTouchable = 0x00000010;
+static jint  gFlagBaseWm = 0x00000008 | 0x00000020 | 0x00000100 | 0x00800000;
+static int   gUkuranPxRuntime = 130;
+static int   gSudutPxRuntime = 43;
+static int   gTebalNormalPxRuntime = 5;
+static int   gTebalDragPxRuntime = 8;
 static float gAlphaSiap = 0.75f;
+static bool  gBtnWasPressed[JUMLAH_JUTSU] = { false, false, false };
+static bool  gBtnFiredWhileHeld[JUMLAH_JUTSU] = { false, false, false };
+static bool  gSaveWasPressed = false;
 
 // Fungsi asli CGame::Process()
 static void (*Orig_CGameProcess)() = nullptr;
@@ -189,26 +230,42 @@ static void setTeksTombol(JNIEnv* env, jobject btn, const char* teks)
     cekErrorJNI(env, "setTeksTombol");
 }
 
+static std::int64_t waktuSekarangMs()
+{
+    return static_cast<std::int64_t>(std::llround(waktuSekarangDetik() * 1000.0));
+}
+
 static void bersihkanRefTombol(JNIEnv* env)
 {
-    for (int i = 0; i < JUMLAH_JUTSU; ++i)
+    if (gPakaiWindowManager && gWmRef != nullptr && gMidWmRemoveView != nullptr)
     {
-        if (gBtnRef[i] != nullptr)
+        for (int i = 0; i < JUMLAH_JUTSU; ++i)
         {
-            env->DeleteGlobalRef(gBtnRef[i]);
-            gBtnRef[i] = nullptr;
+            if (gBtnRef[i] != nullptr)
+            {
+                env->CallVoidMethod(gWmRef, gMidWmRemoveView, gBtnRef[i]);
+                cekErrorJNI(env, "wm.removeView btn");
+            }
+        }
+        if (gSaveBtnRef != nullptr)
+        {
+            env->CallVoidMethod(gWmRef, gMidWmRemoveView, gSaveBtnRef);
+            cekErrorJNI(env, "wm.removeView save");
         }
     }
-    if (gContainerRef != nullptr)
+
+    for (int i = 0; i < JUMLAH_JUTSU; ++i)
     {
-        env->DeleteGlobalRef(gContainerRef);
-        gContainerRef = nullptr;
+        if (gBtnRef[i] != nullptr) { env->DeleteGlobalRef(gBtnRef[i]); gBtnRef[i] = nullptr; }
+        if (gBtnWmParamsRef[i] != nullptr) { env->DeleteGlobalRef(gBtnWmParamsRef[i]); gBtnWmParamsRef[i] = nullptr; }
     }
-    if (gActivityRef != nullptr)
-    {
-        env->DeleteGlobalRef(gActivityRef);
-        gActivityRef = nullptr;
-    }
+    if (gSaveBtnRef != nullptr) { env->DeleteGlobalRef(gSaveBtnRef); gSaveBtnRef = nullptr; }
+    if (gSaveWmParamsRef != nullptr) { env->DeleteGlobalRef(gSaveWmParamsRef); gSaveWmParamsRef = nullptr; }
+    if (gWmRef != nullptr) { env->DeleteGlobalRef(gWmRef); gWmRef = nullptr; }
+    if (gContainerRef != nullptr) { env->DeleteGlobalRef(gContainerRef); gContainerRef = nullptr; }
+    if (gActivityRef != nullptr) { env->DeleteGlobalRef(gActivityRef); gActivityRef = nullptr; }
+    gPakaiWindowManager = false;
+    gMaskTombolAktif.store(0);
 }
 
 // =======================================================
@@ -348,6 +405,7 @@ static void muatConfig(const std::string& pathIni)
     }
 
     gAlphaSiap = static_cast<float>(gTombol.transparansi) / 100.0f;
+    gDragModeAktif.store(gTombol.modeGeser);
 }
 
 static void tulisLogStatus(const std::string& pathLog)
@@ -376,11 +434,122 @@ static void tulisLogStatus(const std::string& pathLog)
 // =======================================================
 static void setKotakTombolIdx(int idx, float x1, float y1, float x2, float y2, float padPx);
 
+static void setBackgroundTombol(JNIEnv* env, jobject btn, uint32_t warnaIsi,
+                                uint32_t warnaGaris, int tebalPx, int sudutPx)
+{
+    if (env == nullptr || btn == nullptr || gMidSetBackground == nullptr) return;
+    jclass clsGD = env->FindClass("android/graphics/drawable/GradientDrawable");
+    if (cekErrorJNI(env, "FindClass GD") || clsGD == nullptr) return;
+
+    jmethodID midCtor   = env->GetMethodID(clsGD, "<init>", "()V");
+    jmethodID midShape  = env->GetMethodID(clsGD, "setShape", "(I)V");
+    jmethodID midColor  = env->GetMethodID(clsGD, "setColor", "(I)V");
+    jmethodID midStroke = env->GetMethodID(clsGD, "setStroke", "(II)V");
+    jmethodID midRadius = env->GetMethodID(clsGD, "setCornerRadius", "(F)V");
+
+    if (!cekErrorJNI(env, "GetMethodID GD") && midCtor && midShape && midColor && midStroke && midRadius)
+    {
+        jobject gd = env->NewObject(clsGD, midCtor);
+        if (gd != nullptr && !cekErrorJNI(env, "new GD"))
+        {
+            env->CallVoidMethod(gd, midShape, 0);
+            env->CallVoidMethod(gd, midColor, static_cast<jint>(warnaIsi));
+            env->CallVoidMethod(gd, midStroke, tebalPx, static_cast<jint>(warnaGaris));
+            env->CallVoidMethod(gd, midRadius, static_cast<jfloat>(sudutPx));
+            env->CallVoidMethod(btn, gMidSetBackground, gd);
+            cekErrorJNI(env, "setBackground");
+            env->DeleteLocalRef(gd);
+        }
+    }
+    env->DeleteLocalRef(clsGD);
+}
+
+static void terapkanModeGeserDiUI(JNIEnv* env, bool aktif)
+{
+    int mask = gMaskTombolAktif.load();
+    for (int i = 0; i < JUMLAH_JUTSU; ++i)
+    {
+        if ((mask & (1 << i)) == 0 || gBtnRef[i] == nullptr) continue;
+
+        uint32_t garis = aktif ? 0xFFFACC15u : gWarnaGaris[i];
+        int tebal = aktif ? gTebalDragPxRuntime : gTebalNormalPxRuntime;
+        float alpha = aktif ? 0.95f : gAlphaSiap;
+
+        setBackgroundTombol(env, gBtnRef[i], gWarnaIsi[i], garis, tebal, gSudutPxRuntime);
+        if (gMidSetAlpha != nullptr)
+            env->CallVoidMethod(gBtnRef[i], gMidSetAlpha, static_cast<jfloat>(alpha));
+        if (gMidSetClickable != nullptr)
+            env->CallVoidMethod(gBtnRef[i], gMidSetClickable, aktif ? JNI_FALSE : JNI_TRUE);
+        if (gMidSetLongClickable != nullptr)
+            env->CallVoidMethod(gBtnRef[i], gMidSetLongClickable, JNI_FALSE);
+
+        if (gPakaiWindowManager && gWmRef != nullptr && gBtnWmParamsRef[i] != nullptr &&
+            gFidLpFlags != nullptr && gMidWmUpdateLayout != nullptr)
+        {
+            jint fl = env->GetIntField(gBtnWmParamsRef[i], gFidLpFlags);
+            fl = aktif ? (fl | gFlagNotTouchable) : (fl & ~gFlagNotTouchable);
+            env->SetIntField(gBtnWmParamsRef[i], gFidLpFlags, fl);
+            env->CallVoidMethod(gWmRef, gMidWmUpdateLayout, gBtnRef[i], gBtnWmParamsRef[i]);
+            cekErrorJNI(env, "updateViewLayout flags");
+        }
+
+        gBtnWasPressed[i] = false;
+        gBtnFiredWhileHeld[i] = false;
+    }
+
+    if (!aktif && gSaveBtnRef != nullptr)
+    {
+        if (gPakaiWindowManager && gWmRef != nullptr && gMidWmRemoveView != nullptr)
+        {
+            env->CallVoidMethod(gWmRef, gMidWmRemoveView, gSaveBtnRef);
+            cekErrorJNI(env, "removeView saveBtn");
+        }
+        else if (gContainerRef != nullptr)
+        {
+            jclass clsFL = env->FindClass("android/widget/FrameLayout");
+            if (!cekErrorJNI(env, "FindClass FL") && clsFL != nullptr)
+            {
+                jmethodID midRem = env->GetMethodID(clsFL, "removeView", "(Landroid/view/View;)V");
+                if (midRem != nullptr)
+                {
+                    env->CallVoidMethod(gContainerRef, midRem, gSaveBtnRef);
+                    cekErrorJNI(env, "fl.removeView saveBtn");
+                }
+                env->DeleteLocalRef(clsFL);
+            }
+        }
+        env->DeleteGlobalRef(gSaveBtnRef);
+        gSaveBtnRef = nullptr;
+        if (gSaveWmParamsRef != nullptr)
+        {
+            env->DeleteGlobalRef(gSaveWmParamsRef);
+            gSaveWmParamsRef = nullptr;
+        }
+    }
+}
+
+static jint bacaStaticIntAtau(JNIEnv* env, jclass cls, const char* nama, jint fallback)
+{
+    if (cls == nullptr) return fallback;
+    jfieldID fid = env->GetStaticFieldID(cls, nama, "I");
+    if (env->ExceptionCheck() || fid == nullptr)
+    {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return fallback;
+    }
+    jint val = env->GetStaticIntField(cls, fid);
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+        return fallback;
+    }
+    return val;
+}
+
 static void buatTombolDiUI(void* /*data*/)
 {
     LepasTaskGuard lepas;
-        if (aml == nullptr || gTombolDibuat.load() || !gBisaGetJNIEnv || !gBisaCurrentActivity) return;
-
+    if (aml == nullptr || gTombolDibuat.load() || !gBisaGetJNIEnv || !gBisaCurrentActivity) return;
 
     JNIEnv* env = aml->GetJNIEnvironment();
     if (env == nullptr)
@@ -400,13 +569,94 @@ static void buatTombolDiUI(void* /*data*/)
         return;
     }
 
-    // Ambil ukuran layar & DPI agar ukuran tombol proporsional di semua HP
+    jclass clsActivity = env->GetObjectClass(act);
+    jclass clsWin      = env->FindClass("android/view/Window");
+    jclass clsView     = env->FindClass("android/view/View");
+    jclass clsToggle   = env->FindClass("android/widget/ToggleButton");
+    jclass clsViewMgr  = env->FindClass("android/view/ViewManager");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); clsViewMgr = nullptr; }
+    jclass clsWM       = env->FindClass("android/view/WindowManager");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); clsWM = nullptr; }
+    jclass clsWMLP     = env->FindClass("android/view/WindowManager$LayoutParams");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); clsWMLP = nullptr; }
+    jclass clsFL       = env->FindClass("android/widget/FrameLayout");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); clsFL = nullptr; }
+    jclass clsFLP      = env->FindClass("android/widget/FrameLayout$LayoutParams");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); clsFLP = nullptr; }
+    jclass clsPF       = env->FindClass("android/graphics/PixelFormat");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); clsPF = nullptr; }
+
+    auto bersihkanKelas = [&]() {
+        if (clsActivity) env->DeleteLocalRef(clsActivity);
+        if (clsWin)      env->DeleteLocalRef(clsWin);
+        if (clsView)     env->DeleteLocalRef(clsView);
+        if (clsToggle)   env->DeleteLocalRef(clsToggle);
+        if (clsViewMgr)  env->DeleteLocalRef(clsViewMgr);
+        if (clsWM)       env->DeleteLocalRef(clsWM);
+        if (clsWMLP)     env->DeleteLocalRef(clsWMLP);
+        if (clsFL)       env->DeleteLocalRef(clsFL);
+        if (clsFLP)      env->DeleteLocalRef(clsFLP);
+        if (clsPF)       env->DeleteLocalRef(clsPF);
+    };
+
+    if (!clsActivity || !clsWin || !clsView || !clsToggle)
+    {
+        tulisLogTombol("GAGAL: Salah satu kelas Android dasar tidak ditemukan.");
+        bersihkanKelas();
+        return;
+    }
+
+    // Ambil ukuran layar real dari DecorView terlebih dulu (mengatasi selisih 80px cutout)
     int wLayar = 0, hLayar = 0;
-        if (gBisaDisplaySize) aml->GetDisplaySize(&wLayar, &hLayar);
-    
-        int dpi = gBisaDisplayDPI ? aml->GetDisplayDPI() : 0;
-    
+    if (gBisaDisplaySize) aml->GetDisplaySize(&wLayar, &hLayar);
+
+    jobject decorToken    = nullptr;
+    jmethodID midGetWin   = env->GetMethodID(clsActivity, "getWindow", "()Landroid/view/Window;");
+    jmethodID midGetDecor = env->GetMethodID(clsWin, "getDecorView", "()Landroid/view/View;");
+    jmethodID midGetToken = env->GetMethodID(clsView, "getWindowToken", "()Landroid/os/IBinder;");
+    jmethodID midViewW    = env->GetMethodID(clsView, "getWidth", "()I");
+    jmethodID midViewH    = env->GetMethodID(clsView, "getHeight", "()I");
+
+    if (midGetWin && midGetDecor && midGetToken)
+    {
+        jobject win = env->CallObjectMethod(act, midGetWin);
+        if (!cekErrorJNI(env, "getWindow") && win != nullptr)
+        {
+            jobject decor = env->CallObjectMethod(win, midGetDecor);
+            if (!cekErrorJNI(env, "getDecorView") && decor != nullptr)
+            {
+                if (midViewW && midViewH)
+                {
+                    jint dw = env->CallIntMethod(decor, midViewW);
+                    jint dh = env->CallIntMethod(decor, midViewH);
+                    if (!cekErrorJNI(env, "decor size") && dw > 0 && dh > 0)
+                    {
+                        wLayar = static_cast<int>(dw);
+                        hLayar = static_cast<int>(dh);
+                    }
+                }
+                decorToken = env->CallObjectMethod(decor, midGetToken);
+                if (cekErrorJNI(env, "getWindowToken")) decorToken = nullptr;
+                env->DeleteLocalRef(decor);
+            }
+            env->DeleteLocalRef(win);
+        }
+    }
+
+    if (decorToken == nullptr)
+    {
+        if (!gSudahLogTungguToken)
+        {
+            tulisLogTombol("Menunggu WindowToken Activity siap...");
+            gSudahLogTungguToken = true;
+        }
+        bersihkanKelas();
+        return;
+    }
+
+    int dpi = gBisaDisplayDPI ? aml->GetDisplayDPI() : 0;
     float skala = (dpi > 0) ? (static_cast<float>(dpi) / 160.0f) : 2.5f;
+    int lebarLandscape = (wLayar > 0 && hLayar > 0) ? ((wLayar >= hLayar) ? wLayar : hLayar) : 2400;
     int tinggiLandscape = (wLayar > 0 && hLayar > 0) ? ((wLayar < hLayar) ? wLayar : hLayar) : 1080;
 
     auto dpKePx = [skala](int dp) -> int {
@@ -419,110 +669,115 @@ static void buatTombolDiUI(void* /*data*/)
     int marginAntarPx = dpKePx(gTombol.jarakAntar);
     int marginAtasPx = (tinggiLandscape * gTombol.posisiAtasPersen) / 100;
     int sudutPx = ukuranPx / 3;
-    int tebalGarisPx = dpKePx(2);
+    int tebalNormalPx = dpKePx(2);
+    int tebalDragPx = dpKePx(3);
     float teksSp = batasiFloat(static_cast<float>(gTombol.ukuran) * 0.25f, 10.0f, 22.0f);
 
-    // Cari kelas-kelas Android
-    jclass clsActivity = env->GetObjectClass(act);
-    jclass clsLL       = env->FindClass("android/widget/LinearLayout");
-    jclass clsLLP      = env->FindClass("android/widget/LinearLayout$LayoutParams");
-    jclass clsFLP      = env->FindClass("android/widget/FrameLayout$LayoutParams");
-    jclass clsToggle   = env->FindClass("android/widget/ToggleButton");
-    jclass clsGD       = env->FindClass("android/graphics/drawable/GradientDrawable");
+    gLayarW.store(lebarLandscape);
+    gLayarH.store(tinggiLandscape);
+    gUkuranBtnPx.store(ukuranPx);
+    gUkuranPxRuntime = ukuranPx;
+    gSudutPxRuntime = sudutPx;
+    gTebalNormalPxRuntime = tebalNormalPx;
+    gTebalDragPxRuntime = tebalDragPx;
 
-    if (cekErrorJNI(env, "FindClass") || !clsActivity || !clsLL || !clsLLP || !clsFLP || !clsToggle || !clsGD)
+    // Method ID ToggleButton & View
+    jmethodID midBtnCtor    = env->GetMethodID(clsToggle, "<init>", "(Landroid/content/Context;)V");
+    jmethodID midAllCaps    = env->GetMethodID(clsToggle, "setAllCaps", "(Z)V");
+    jmethodID midTextSize   = env->GetMethodID(clsToggle, "setTextSize", "(IF)V");
+    jmethodID midTextColor  = env->GetMethodID(clsToggle, "setTextColor", "(I)V");
+    jmethodID midBtnGravity = env->GetMethodID(clsToggle, "setGravity", "(I)V");
+    jmethodID midPadding    = env->GetMethodID(clsToggle, "setPadding", "(IIII)V");
+    jmethodID midMinW       = env->GetMethodID(clsToggle, "setMinWidth", "(I)V");
+    jmethodID midMinimumW   = env->GetMethodID(clsToggle, "setMinimumWidth", "(I)V");
+    jmethodID midMinH       = env->GetMethodID(clsToggle, "setMinHeight", "(I)V");
+    jmethodID midMinimumH   = env->GetMethodID(clsToggle, "setMinimumHeight", "(I)V");
+    jmethodID midFocus      = env->GetMethodID(clsToggle, "setFocusable", "(Z)V");
+    jmethodID midFocusTouch = env->GetMethodID(clsToggle, "setFocusableInTouchMode", "(Z)V");
+
+    gMidSetBackground    = env->GetMethodID(clsToggle, "setBackground", "(Landroid/graphics/drawable/Drawable;)V");
+    gMidSetClickable     = env->GetMethodID(clsToggle, "setClickable", "(Z)V");
+    gMidSetLongClickable = env->GetMethodID(clsToggle, "setLongClickable", "(Z)V");
+    gMidIsChecked        = env->GetMethodID(clsToggle, "isChecked", "()Z");
+    gMidSetChecked       = env->GetMethodID(clsToggle, "setChecked", "(Z)V");
+    gMidIsPressed        = env->GetMethodID(clsToggle, "isPressed", "()Z");
+    gMidSetText          = env->GetMethodID(clsToggle, "setText", "(Ljava/lang/CharSequence;)V");
+    gMidSetTextOn        = env->GetMethodID(clsToggle, "setTextOn", "(Ljava/lang/CharSequence;)V");
+    gMidSetTextOff       = env->GetMethodID(clsToggle, "setTextOff", "(Ljava/lang/CharSequence;)V");
+    gMidSetAlpha         = env->GetMethodID(clsToggle, "setAlpha", "(F)V");
+    gMidGetLP            = env->GetMethodID(clsView, "getLayoutParams", "()Landroid/view/ViewGroup$LayoutParams;");
+    gMidSetLP            = env->GetMethodID(clsView, "setLayoutParams", "(Landroid/view/ViewGroup$LayoutParams;)V");
+
+    if (cekErrorJNI(env, "GetMethodID Toggle") || !midBtnCtor || !gMidIsChecked || !gMidSetChecked)
     {
-        tulisLogTombol("GAGAL: Salah satu kelas Android tidak ditemukan.");
-        if (clsActivity) env->DeleteLocalRef(clsActivity);
-        if (clsLL) env->DeleteLocalRef(clsLL);
-        if (clsLLP) env->DeleteLocalRef(clsLLP);
-        if (clsFLP) env->DeleteLocalRef(clsFLP);
-        if (clsToggle) env->DeleteLocalRef(clsToggle);
-        if (clsGD) env->DeleteLocalRef(clsGD);
+        tulisLogTombol("GAGAL: Method ID ToggleButton tidak lengkap.");
+        env->DeleteLocalRef(decorToken);
+        bersihkanKelas();
         return;
     }
 
-    // Method ID untuk Activity & Layout
-    jmethodID midAddContent  = env->GetMethodID(clsActivity, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V");
-    jmethodID midLLCtor      = env->GetMethodID(clsLL, "<init>", "(Landroid/content/Context;)V");
-    jmethodID midLLOrient    = env->GetMethodID(clsLL, "setOrientation", "(I)V");
-    jmethodID midLLGravity   = env->GetMethodID(clsLL, "setGravity", "(I)V");
-    jmethodID midLLAddView   = env->GetMethodID(clsLL, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V");
-    jmethodID midLLPCtor     = env->GetMethodID(clsLLP, "<init>", "(II)V");
-    jmethodID midLLPMargins  = env->GetMethodID(clsLLP, "setMargins", "(IIII)V");
-    jmethodID midFLPCtor     = env->GetMethodID(clsFLP, "<init>", "(III)V");
-    jmethodID midFLPMargins  = env->GetMethodID(clsFLP, "setMargins", "(IIII)V");
-
-    // Method ID untuk GradientDrawable
-    jmethodID midGDCtor      = env->GetMethodID(clsGD, "<init>", "()V");
-    jmethodID midGDShape     = env->GetMethodID(clsGD, "setShape", "(I)V");
-    jmethodID midGDColor     = env->GetMethodID(clsGD, "setColor", "(I)V");
-    jmethodID midGDStroke    = env->GetMethodID(clsGD, "setStroke", "(II)V");
-    jmethodID midGDRadius    = env->GetMethodID(clsGD, "setCornerRadius", "(F)V");
-
-    // Method ID untuk ToggleButton
-    jmethodID midBtnCtor     = env->GetMethodID(clsToggle, "<init>", "(Landroid/content/Context;)V");
-    jmethodID midAllCaps     = env->GetMethodID(clsToggle, "setAllCaps", "(Z)V");
-    jmethodID midTextSize    = env->GetMethodID(clsToggle, "setTextSize", "(IF)V");
-    jmethodID midTextColor   = env->GetMethodID(clsToggle, "setTextColor", "(I)V");
-    jmethodID midBtnGravity  = env->GetMethodID(clsToggle, "setGravity", "(I)V");
-    jmethodID midPadding     = env->GetMethodID(clsToggle, "setPadding", "(IIII)V");
-    jmethodID midMinW        = env->GetMethodID(clsToggle, "setMinWidth", "(I)V");
-    jmethodID midMinimumW    = env->GetMethodID(clsToggle, "setMinimumWidth", "(I)V");
-    jmethodID midMinH        = env->GetMethodID(clsToggle, "setMinHeight", "(I)V");
-    jmethodID midMinimumH    = env->GetMethodID(clsToggle, "setMinimumHeight", "(I)V");
-    jmethodID midSetBg       = env->GetMethodID(clsToggle, "setBackground", "(Landroid/graphics/drawable/Drawable;)V");
-    jmethodID midFocus       = env->GetMethodID(clsToggle, "setFocusable", "(Z)V");
-    jmethodID midFocusTouch  = env->GetMethodID(clsToggle, "setFocusableInTouchMode", "(Z)V");
-    jmethodID midClickable   = env->GetMethodID(clsToggle, "setClickable", "(Z)V");
-
-    gMidIsChecked  = env->GetMethodID(clsToggle, "isChecked", "()Z");
-    gMidSetChecked = env->GetMethodID(clsToggle, "setChecked", "(Z)V");
-    gMidSetText    = env->GetMethodID(clsToggle, "setText", "(Ljava/lang/CharSequence;)V");
-    gMidSetTextOn  = env->GetMethodID(clsToggle, "setTextOn", "(Ljava/lang/CharSequence;)V");
-    gMidSetTextOff = env->GetMethodID(clsToggle, "setTextOff", "(Ljava/lang/CharSequence;)V");
-    gMidSetAlpha   = env->GetMethodID(clsToggle, "setAlpha", "(F)V");
-
-    if (cekErrorJNI(env, "GetMethodID") || !midAddContent || !midLLCtor || !midFLPCtor || !midBtnCtor || !gMidIsChecked || !gMidSetChecked)
-    {
-        tulisLogTombol("GAGAL: Method ID JNI tidak lengkap.");
-        env->DeleteLocalRef(clsActivity);
-        env->DeleteLocalRef(clsLL);
-        env->DeleteLocalRef(clsLLP);
-        env->DeleteLocalRef(clsFLP);
-        env->DeleteLocalRef(clsToggle);
-        env->DeleteLocalRef(clsGD);
-        return;
-    }
-
-    // Buat wadah LinearLayout (Vertikal=1 atau Horizontal=0)
-    jobject ll = env->NewObject(clsLL, midLLCtor, act);
-    if (!ll || cekErrorJNI(env, "new LinearLayout"))
-    {
-        tulisLogTombol("GAGAL membuat LinearLayout.");
-        env->DeleteLocalRef(clsActivity);
-        env->DeleteLocalRef(clsLL);
-        env->DeleteLocalRef(clsLLP);
-        env->DeleteLocalRef(clsFLP);
-        env->DeleteLocalRef(clsToggle);
-        env->DeleteLocalRef(clsGD);
-        return;
-    }
-    env->CallVoidMethod(ll, midLLOrient, gTombol.susunanVertikal ? 1 : 0);
-    env->CallVoidMethod(ll, midLLGravity, 17); // Gravity.CENTER
-
+    // Hitung posisi default + override dari PosX_*/PosY_* di JutsuPack.ini
     bool aktifJutsu[JUMLAH_JUTSU] = { gShunshin.aktif, gShinra.aktif, gKaton.aktif };
+    bool vertikal = gTombol.susunanVertikal;
+    int maxX = (lebarLandscape > ukuranPx) ? (lebarLandscape - ukuranPx) : 0;
+    int maxY = (tinggiLandscape > ukuranPx) ? (tinggiLandscape - ukuranPx) : 0;
+
+    int totalW = vertikal ? ukuranPx : 0;
+    int totalH = vertikal ? 0 : ukuranPx;
+    for (int i = 0; i < JUMLAH_JUTSU; ++i)
+    {
+        if (!aktifJutsu[i]) continue;
+        int mKanan = (!vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
+        int mBawah = (vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
+        if (vertikal) totalH += ukuranPx + mBawah;
+        else          totalW += ukuranPx + mKanan;
+    }
+
+    int curX = lebarLandscape - marginKananPx - totalW;
+    int curY = marginAtasPx;
+    int targetX[JUMLAH_JUTSU] = { 0, 0, 0 };
+    int targetY[JUMLAH_JUTSU] = { 0, 0, 0 };
+    int maskAktif = 0;
     int jumlahTombolAktif = 0;
 
     for (int i = 0; i < JUMLAH_JUTSU; ++i)
     {
         if (!aktifJutsu[i]) continue;
+        if (gTombol.posX[i] >= 0 && gTombol.posY[i] >= 0)
+        {
+            targetX[i] = batasiInt(gTombol.posX[i], 0, maxX);
+            targetY[i] = batasiInt(gTombol.posY[i], 0, maxY);
+        }
+        else
+        {
+            targetX[i] = batasiInt(curX, 0, maxX);
+            targetY[i] = batasiInt(curY, 0, maxY);
+        }
+        gPosBtnX[i].store(targetX[i]);
+        gPosBtnY[i].store(targetY[i]);
+        maskAktif |= (1 << i);
+        ++jumlahTombolAktif;
 
-        jobject btn = env->NewObject(clsToggle, midBtnCtor, act);
-        if (!btn || cekErrorJNI(env, "new ToggleButton")) continue;
+        int mKanan = (!vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
+        int mBawah = (vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
+        if (vertikal) curY += ukuranPx + mBawah;
+        else          curX += ukuranPx + mKanan;
+    }
 
+    if (jumlahTombolAktif == 0)
+    {
+        tulisLogTombol("Info: Semua jutsu nonaktif di JutsuPack.ini.");
+        gTombolDibuat.store(true);
+        env->DeleteLocalRef(decorToken);
+        bersihkanKelas();
+        return;
+    }
+
+    auto siapkanBtn = [&](jobject btn, const char* teks, uint32_t isi, uint32_t garis,
+                          int tebal, int sudut, float alpha, float sp, bool clickable)
+    {
         env->CallVoidMethod(btn, midAllCaps, JNI_FALSE);
-        env->CallVoidMethod(btn, midTextSize, 2, static_cast<jfloat>(teksSp)); // 2 = SP
+        env->CallVoidMethod(btn, midTextSize, 2, static_cast<jfloat>(sp));
         env->CallVoidMethod(btn, midTextColor, static_cast<jint>(0xFFFFFFFFu));
         env->CallVoidMethod(btn, midBtnGravity, 17);
         env->CallVoidMethod(btn, midPadding, 0, 0, 0, 0);
@@ -532,174 +787,250 @@ static void buatTombolDiUI(void* /*data*/)
         if (midMinimumH) env->CallVoidMethod(btn, midMinimumH, 0);
         if (midFocus) env->CallVoidMethod(btn, midFocus, JNI_FALSE);
         if (midFocusTouch) env->CallVoidMethod(btn, midFocusTouch, JNI_FALSE);
-        if (midClickable) env->CallVoidMethod(btn, midClickable, JNI_TRUE);
-        if (gMidSetAlpha) env->CallVoidMethod(btn, gMidSetAlpha, static_cast<jfloat>(gAlphaSiap));
-
-        jobject gd = env->NewObject(clsGD, midGDCtor);
-        if (gd != nullptr && !cekErrorJNI(env, "new GradientDrawable"))
-        {
-            env->CallVoidMethod(gd, midGDShape, 0); // RECTANGLE
-            env->CallVoidMethod(gd, midGDColor, static_cast<jint>(gWarnaIsi[i]));
-            env->CallVoidMethod(gd, midGDStroke, tebalGarisPx, static_cast<jint>(gWarnaGaris[i]));
-            env->CallVoidMethod(gd, midGDRadius, static_cast<jfloat>(sudutPx));
-            if (midSetBg) env->CallVoidMethod(btn, midSetBg, gd);
-            env->DeleteLocalRef(gd);
-        }
-
+        if (gMidSetClickable) env->CallVoidMethod(btn, gMidSetClickable, clickable ? JNI_TRUE : JNI_FALSE);
+        if (gMidSetLongClickable) env->CallVoidMethod(btn, gMidSetLongClickable, JNI_FALSE);
+        if (gMidSetAlpha) env->CallVoidMethod(btn, gMidSetAlpha, static_cast<jfloat>(alpha));
+        setBackgroundTombol(env, btn, isi, garis, tebal, sudut);
         env->CallVoidMethod(btn, gMidSetChecked, JNI_FALSE);
-        setTeksTombol(env, btn, gLabelSiap[i]);
+        setTeksTombol(env, btn, teks);
+    };
 
-        jobject llp = env->NewObject(clsLLP, midLLPCtor, ukuranPx, ukuranPx);
-        if (llp != nullptr)
+    bool modeGeser = gDragModeAktif.load();
+    bool berhasilWM = false;
+
+    // 1) Utamakan WindowManager (TYPE_APPLICATION_PANEL + FLAG_SPLIT_TOUCH)
+    if (clsWM != nullptr && clsWMLP != nullptr)
+    {
+        auto cariMethodWM = [&](const char* nama, const char* sig) -> jmethodID {
+            jmethodID m = env->GetMethodID(clsWM, nama, sig);
+            if (env->ExceptionCheck() || m == nullptr)
+            {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                if (clsViewMgr != nullptr)
+                {
+                    m = env->GetMethodID(clsViewMgr, nama, sig);
+                    if (env->ExceptionCheck()) { env->ExceptionClear(); m = nullptr; }
+                }
+            }
+            return m;
+        };
+
+        jmethodID midGetWM  = env->GetMethodID(clsActivity, "getWindowManager", "()Landroid/view/WindowManager;");
+        if (env->ExceptionCheck()) { env->ExceptionClear(); midGetWM = nullptr; }
+        jmethodID midAddWM  = cariMethodWM("addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V");
+        gMidWmUpdateLayout  = cariMethodWM("updateViewLayout", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V");
+        gMidWmRemoveView    = cariMethodWM("removeView", "(Landroid/view/View;)V");
+        jmethodID midWMLPC  = env->GetMethodID(clsWMLP, "<init>", "(IIIII)V");
+        gFidLpX             = env->GetFieldID(clsWMLP, "x", "I");
+        gFidLpY             = env->GetFieldID(clsWMLP, "y", "I");
+        gFidLpFlags         = env->GetFieldID(clsWMLP, "flags", "I");
+        jfieldID fidGravity = env->GetFieldID(clsWMLP, "gravity", "I");
+        jfieldID fidToken   = env->GetFieldID(clsWMLP, "token", "Landroid/os/IBinder;");
+        jfieldID fidCutout  = env->GetFieldID(clsWMLP, "layoutInDisplayCutoutMode", "I");
+        if (env->ExceptionCheck()) { env->ExceptionClear(); fidCutout = nullptr; }
+
+        jint typePanel = bacaStaticIntAtau(env, clsWMLP, "TYPE_APPLICATION_PANEL", 1000);
+        jint fNoFocus  = bacaStaticIntAtau(env, clsWMLP, "FLAG_NOT_FOCUSABLE", 0x00000008);
+        jint fNoModal  = bacaStaticIntAtau(env, clsWMLP, "FLAG_NOT_TOUCH_MODAL", 0x00000020);
+        jint fInScreen = bacaStaticIntAtau(env, clsWMLP, "FLAG_LAYOUT_IN_SCREEN", 0x00000100);
+        jint fSplit    = bacaStaticIntAtau(env, clsWMLP, "FLAG_SPLIT_TOUCH", 0x00800000);
+        gFlagNotTouchable = bacaStaticIntAtau(env, clsWMLP, "FLAG_NOT_TOUCHABLE", 0x00000010);
+        gFlagBaseWm    = fNoFocus | fNoModal | fInScreen | fSplit;
+        jint fmtTrans  = bacaStaticIntAtau(env, clsPF, "TRANSLUCENT", -3);
+
+        if (!cekErrorJNI(env, "WM init") && midGetWM && midAddWM && gMidWmUpdateLayout &&
+            gMidWmRemoveView && midWMLPC && gFidLpX && gFidLpY && gFidLpFlags && fidGravity && fidToken)
         {
-            int mKanan = (!gTombol.susunanVertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
-            int mBawah = (gTombol.susunanVertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
-            env->CallVoidMethod(llp, midLLPMargins, 0, 0, mKanan, mBawah);
-            env->CallVoidMethod(ll, midLLAddView, btn, llp);
-            env->DeleteLocalRef(llp);
+            jobject wm = env->CallObjectMethod(act, midGetWM);
+            if (!cekErrorJNI(env, "getWindowManager") && wm != nullptr)
+            {
+                gWmRef = env->NewGlobalRef(wm);
+                gPakaiWindowManager = true;
+                bool semuaOk = true;
+
+                for (int i = 0; i < JUMLAH_JUTSU; ++i)
+                {
+                    if (!aktifJutsu[i]) continue;
+                    jobject btn = env->NewObject(clsToggle, midBtnCtor, act);
+                    if (!btn || cekErrorJNI(env, "new btn WM")) { semuaOk = false; break; }
+
+                    siapkanBtn(btn, gLabelSiap[i], gWarnaIsi[i],
+                               modeGeser ? 0xFFFACC15u : gWarnaGaris[i],
+                               modeGeser ? tebalDragPx : tebalNormalPx,
+                               sudutPx, modeGeser ? 0.95f : gAlphaSiap, teksSp, !modeGeser);
+
+                    jint flags = modeGeser ? (gFlagBaseWm | gFlagNotTouchable) : gFlagBaseWm;
+                    jobject lp = env->NewObject(clsWMLP, midWMLPC, ukuranPx, ukuranPx, typePanel, flags, fmtTrans);
+                    if (!lp || cekErrorJNI(env, "new WMLP")) { env->DeleteLocalRef(btn); semuaOk = false; break; }
+
+                    env->SetIntField(lp, fidGravity, 51); // Gravity.TOP | Gravity.LEFT
+                    env->SetIntField(lp, gFidLpX, targetX[i]);
+                    env->SetIntField(lp, gFidLpY, targetY[i]);
+                    env->SetObjectField(lp, fidToken, decorToken);
+                    if (fidCutout != nullptr) env->SetIntField(lp, fidCutout, 1); // SHORT_EDGES
+
+                    env->CallVoidMethod(wm, midAddWM, btn, lp);
+                    if (cekErrorJNI(env, "wm.addView btn"))
+                    {
+                        env->DeleteLocalRef(lp);
+                        env->DeleteLocalRef(btn);
+                        semuaOk = false;
+                        break;
+                    }
+
+                    gBtnRef[i] = env->NewGlobalRef(btn);
+                    gBtnWmParamsRef[i] = env->NewGlobalRef(lp);
+                    gDetikTerakhir[i] = 0;
+                    env->DeleteLocalRef(lp);
+                    env->DeleteLocalRef(btn);
+                }
+
+                if (semuaOk && modeGeser)
+                {
+                    jobject sBtn = env->NewObject(clsToggle, midBtnCtor, act);
+                    jobject sLp  = env->NewObject(clsWMLP, midWMLPC, -2, dpKePx(38), typePanel, gFlagBaseWm, fmtTrans);
+                    if (sBtn && sLp && !cekErrorJNI(env, "new saveBtn WM"))
+                    {
+                        siapkanBtn(sBtn, "SIMPAN", 0xE6065F46u, 0xFF10B981u,
+                                   tebalNormalPx, dpKePx(19), 0.96f, 12.0f, true);
+                        env->CallVoidMethod(sBtn, midPadding, dpKePx(18), 0, dpKePx(18), 0);
+                        env->SetIntField(sLp, fidGravity, 49); // Gravity.TOP | Gravity.CENTER_HORIZONTAL
+                        env->SetIntField(sLp, gFidLpX, 0);
+                        env->SetIntField(sLp, gFidLpY, dpKePx(14));
+                        env->SetObjectField(sLp, fidToken, decorToken);
+                        if (fidCutout != nullptr) env->SetIntField(sLp, fidCutout, 1);
+                        env->CallVoidMethod(wm, midAddWM, sBtn, sLp);
+                        if (!cekErrorJNI(env, "wm.addView saveBtn"))
+                        {
+                            gSaveBtnRef = env->NewGlobalRef(sBtn);
+                            gSaveWmParamsRef = env->NewGlobalRef(sLp);
+                        }
+                    }
+                    if (sLp) env->DeleteLocalRef(sLp);
+                    if (sBtn) env->DeleteLocalRef(sBtn);
+                }
+
+                env->DeleteLocalRef(wm);
+                if (semuaOk)
+                {
+                    berhasilWM = true;
+                    tulisLogTombol("UI_MODE: WindowManager (TYPE_APPLICATION_PANEL + FLAG_SPLIT_TOUCH)");
+                }
+                else
+                {
+                    tulisLogTombol("WM_FALLBACK: gagal addView WindowManager, beralih ke FrameLayout...");
+                    bersihkanRefTombol(env);
+                }
+            }
         }
-
-        gBtnRef[i] = env->NewGlobalRef(btn);
-        gDetikTerakhir[i] = 0;
-        env->DeleteLocalRef(btn);
-        ++jumlahTombolAktif;
     }
 
-    if (jumlahTombolAktif == 0)
+    // 2) Fallback: FrameLayout + addContentView (tetap bisa drag per tombol)
+    bool berhasilFL = false;
+    if (!berhasilWM && clsFL != nullptr && clsFLP != nullptr)
     {
-        tulisLogTombol("Info: Semua jutsu nonaktif di JutsuPack.ini, tombol tidak ditampilkan.");
-        env->DeleteLocalRef(ll);
-        env->DeleteLocalRef(clsActivity);
-        env->DeleteLocalRef(clsLL);
-        env->DeleteLocalRef(clsLLP);
-        env->DeleteLocalRef(clsFLP);
-        env->DeleteLocalRef(clsToggle);
-        env->DeleteLocalRef(clsGD);
-        gTombolDibuat.store(true);
-        return;
+        jmethodID midAddContent = env->GetMethodID(clsActivity, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V");
+        jmethodID midFLCtor     = env->GetMethodID(clsFL, "<init>", "(Landroid/content/Context;)V");
+        jmethodID midFLAdd      = env->GetMethodID(clsFL, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V");
+        jmethodID midFLPCtor    = env->GetMethodID(clsFLP, "<init>", "(III)V");
+        gMidFlpSetMargins       = env->GetMethodID(clsFLP, "setMargins", "(IIII)V");
+
+        if (midAddContent && midFLCtor && midFLAdd && midFLPCtor && gMidFlpSetMargins)
+        {
+            jobject fl = env->NewObject(clsFL, midFLCtor, act);
+            if (fl && !cekErrorJNI(env, "new FrameLayout"))
+            {
+                for (int i = 0; i < JUMLAH_JUTSU; ++i)
+                {
+                    if (!aktifJutsu[i]) continue;
+                    jobject btn = env->NewObject(clsToggle, midBtnCtor, act);
+                    if (!btn || cekErrorJNI(env, "new btn FL")) continue;
+
+                    siapkanBtn(btn, gLabelSiap[i], gWarnaIsi[i],
+                               modeGeser ? 0xFFFACC15u : gWarnaGaris[i],
+                               modeGeser ? tebalDragPx : tebalNormalPx,
+                               sudutPx, modeGeser ? 0.95f : gAlphaSiap, teksSp, !modeGeser);
+
+                    jobject flp = env->NewObject(clsFLP, midFLPCtor, ukuranPx, ukuranPx, 51);
+                    if (flp != nullptr)
+                    {
+                        env->CallVoidMethod(flp, gMidFlpSetMargins, targetX[i], targetY[i], 0, 0);
+                        env->CallVoidMethod(fl, midFLAdd, btn, flp);
+                        env->DeleteLocalRef(flp);
+                    }
+                    gBtnRef[i] = env->NewGlobalRef(btn);
+                    gDetikTerakhir[i] = 0;
+                    env->DeleteLocalRef(btn);
+                }
+
+                if (modeGeser)
+                {
+                    jobject sBtn = env->NewObject(clsToggle, midBtnCtor, act);
+                    jobject sFlp = env->NewObject(clsFLP, midFLPCtor, -2, dpKePx(38), 49);
+                    if (sBtn && sFlp)
+                    {
+                        siapkanBtn(sBtn, "SIMPAN", 0xE6065F46u, 0xFF10B981u,
+                                   tebalNormalPx, dpKePx(19), 0.96f, 12.0f, true);
+                        env->CallVoidMethod(sBtn, midPadding, dpKePx(18), 0, dpKePx(18), 0);
+                        env->CallVoidMethod(sFlp, gMidFlpSetMargins, 0, dpKePx(14), 0, 0);
+                        env->CallVoidMethod(fl, midFLAdd, sBtn, sFlp);
+                        gSaveBtnRef = env->NewGlobalRef(sBtn);
+                    }
+                    if (sFlp) env->DeleteLocalRef(sFlp);
+                    if (sBtn) env->DeleteLocalRef(sBtn);
+                }
+
+                jobject rootLP = env->NewObject(clsFLP, midFLPCtor, -1, -1, 51);
+                if (rootLP != nullptr)
+                {
+                    env->CallVoidMethod(act, midAddContent, fl, rootLP);
+                    env->DeleteLocalRef(rootLP);
+                }
+                if (!cekErrorJNI(env, "addContentView FL"))
+                {
+                    gContainerRef = env->NewGlobalRef(fl);
+                    berhasilFL = true;
+                    tulisLogTombol("UI_MODE: Fallback FrameLayout");
+                }
+                env->DeleteLocalRef(fl);
+            }
+        }
     }
 
-    // Tempel ke Activity di sisi kanan (Gravity.TOP | Gravity.RIGHT = 48 | 5 = 53)
-    jobject flp = env->NewObject(clsFLP, midFLPCtor, -2, -2, 53);
-    if (flp != nullptr)
-    {
-        env->CallVoidMethod(flp, midFLPMargins, 0, marginAtasPx, marginKananPx, 0);
-        env->CallVoidMethod(act, midAddContent, ll, flp);
-        env->DeleteLocalRef(flp);
-    }
-
-    bool adaError = cekErrorJNI(env, "addContentView");
-    if (!adaError)
+    if (berhasilWM || berhasilFL)
     {
         gActivityRef = env->NewGlobalRef(act);
-        gContainerRef = env->NewGlobalRef(ll);
+        gMaskTombolAktif.store(maskAktif);
         gTombolDibuat.store(true);
-        // Aktifkan multi-touch (split) pada wadah tombol & semua ViewGroup induknya
-        jclass clsVG = env->FindClass("android/view/ViewGroup");
-        jclass clsVP = (!cekErrorJNI(env, "FindClass VG") && clsVG)
-            ? env->FindClass("android/view/ViewParent") : nullptr;
-        if (clsVP && !cekErrorJNI(env, "FindClass VP"))
+
+        float uPx = static_cast<float>(ukuranPx);
+        float padPx = uPx * 0.18f;
+        for (int i = 0; i < JUMLAH_JUTSU; ++i)
         {
-            jmethodID midSplit = env->GetMethodID(clsVG, "setMotionEventSplittingEnabled", "(Z)V");
-            if (cekErrorJNI(env, "GetMethodID setSplit")) midSplit = nullptr;
-            jmethodID midGetSplit = env->GetMethodID(clsVG, "isMotionEventSplittingEnabled", "()Z");
-            if (cekErrorJNI(env, "GetMethodID isSplit")) midGetSplit = nullptr;
-            jmethodID midGetParent = env->GetMethodID(clsVP, "getParent", "()Landroid/view/ViewParent;");
-            if (cekErrorJNI(env, "GetMethodID getParent")) midGetParent = nullptr;
-
-            if (midSplit && midGetParent)
-            {
-                jobject cur = env->NewLocalRef(ll);
-                int lvl = 0;
-                while (cur != nullptr && lvl < 12)
-                {
-                    if (env->IsInstanceOf(cur, clsVG) == JNI_TRUE)
-                    {
-                        int sebelum = -1;
-                        if (midGetSplit != nullptr)
-                        {
-                            jboolean s = env->CallBooleanMethod(cur, midGetSplit);
-                            if (!cekErrorJNI(env, "isSplit")) sebelum = (s == JNI_TRUE) ? 1 : 0;
-                        }
-                        env->CallVoidMethod(cur, midSplit, JNI_TRUE);
-                        cekErrorJNI(env, "setSplit");
-
-                        char logSp[96];
-                        std::snprintf(logSp, sizeof(logSp), "MULTITOUCH lvl=%d splitSebelum=%d -> 1", lvl, sebelum);
-                        tulisLogTombol(logSp);
-                    }
-                    jobject next = env->CallObjectMethod(cur, midGetParent);
-                    if (cekErrorJNI(env, "getParent")) next = nullptr;
-                    env->DeleteLocalRef(cur);
-                    cur = next;
-                    ++lvl;
-                }
-                if (cur != nullptr) env->DeleteLocalRef(cur);
-            }
+            if ((maskAktif & (1 << i)) == 0) continue;
+            setKotakTombolIdx(i, static_cast<float>(targetX[i]), static_cast<float>(targetY[i]),
+                              static_cast<float>(targetX[i]) + uPx, static_cast<float>(targetY[i]) + uPx, padPx);
         }
-        if (clsVG) env->DeleteLocalRef(clsVG);
-        if (clsVP) env->DeleteLocalRef(clsVP);
-        
+
         char buf[180];
         std::snprintf(buf, sizeof(buf),
-            "BERHASIL membuat %d tombol! Layar=%dx%d DPI=%d UkuranPx=%d AtasPx=%d KananPx=%d",
-            jumlahTombolAktif, wLayar, hLayar, dpi, ukuranPx, marginAtasPx, marginKananPx);
+            "BERHASIL membuat %d tombol! Layar=%dx%d UkuranPx=%d ModeGeser=%d WM=%d",
+            jumlahTombolAktif, lebarLandscape, tinggiLandscape, ukuranPx, modeGeser ? 1 : 0, berhasilWM ? 1 : 0);
         tulisLogTombol(buf);
-                if (wLayar > 0 && hLayar > 0)
+
+        if (gBisaShowToast)
         {
-            int lebarLandscape = (wLayar >= hLayar) ? wLayar : hLayar;
-            bool vertikal = gTombol.susunanVertikal;
-            float uPx = static_cast<float>(ukuranPx);
-            float padPx = uPx * 0.18f;
-
-            int totalW = vertikal ? ukuranPx : 0;
-            int totalH = vertikal ? 0 : ukuranPx;
-            for (int i = 0; i < JUMLAH_JUTSU; ++i)
-            {
-                if (!aktifJutsu[i]) continue;
-                int mKanan = (!vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
-                int mBawah = (vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
-                if (vertikal) totalH += ukuranPx + mBawah;
-                else          totalW += ukuranPx + mKanan;
-            }
-
-            float curX = static_cast<float>(lebarLandscape - marginKananPx - totalW);
-            float curY = static_cast<float>(marginAtasPx);
-            for (int i = 0; i < JUMLAH_JUTSU; ++i)
-            {
-                if (!aktifJutsu[i]) continue;
-                setKotakTombolIdx(i, curX, curY, curX + uPx, curY + uPx, padPx);
-
-                char kotakBuf[128];
-                std::snprintf(kotakBuf, sizeof(kotakBuf),
-                              "KOTAK_UI[%d] x=%.0f..%.0f y=%.0f..%.0f pad=%.0f (%s)",
-                              i, curX, curX + uPx, curY, curY + uPx,
-                              (padPx < 12.0f) ? 12.0f : padPx,
-                              vertikal ? "V" : "H");
-                tulisLogTombol(kotakBuf);
-
-                int mKanan = (!vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
-                int mBawah = (vertikal && i < JUMLAH_JUTSU - 1) ? marginAntarPx : 0;
-                if (vertikal) curY += static_cast<float>(ukuranPx + mBawah);
-                else          curX += static_cast<float>(ukuranPx + mKanan);
-            }
+            if (modeGeser) aml->ShowToast(true, "Mode Geser AKTIF: seret SHN/SNR/KTN lalu ketuk SIMPAN");
+            else aml->ShowToast(false, "Jutsu Pack v0.2: %d tombol aktif!", jumlahTombolAktif);
         }
-
-                if (gBisaShowToast) aml->ShowToast(false, "Jutsu Pack v0.2: %d tombol aktif!", jumlahTombolAktif);
-
     }
     else
     {
         bersihkanRefTombol(env);
     }
 
-    env->DeleteLocalRef(ll);
-    env->DeleteLocalRef(clsActivity);
-    env->DeleteLocalRef(clsLL);
-    env->DeleteLocalRef(clsLLP);
-    env->DeleteLocalRef(clsFLP);
-    env->DeleteLocalRef(clsToggle);
-    env->DeleteLocalRef(clsGD);
+    env->DeleteLocalRef(decorToken);
+    bersihkanKelas();
 }
 
 // ==========================================
@@ -1494,12 +1825,136 @@ static void prosesStopAnimJutsu(double sekarang)
     }
 }
 
+static bool  gDragWasDown[5] = {};
+static int   gDragPointerIdx = -1;
+static int   gDragBtnIdx = -1;
+static float gDragStartTouchX = 0.0f;
+static float gDragStartTouchY = 0.0f;
+static int   gDragStartBtnX = 0;
+static int   gDragStartBtnY = 0;
+static bool  gDragSudahLogNull = false;
+
+static bool dalamKotakDrag(float x, float y, const KotakTombol& k)
+{
+    if (!k.siap.load()) return false;
+    float p = k.pad.load();
+    if (p < 24.0f) p = 24.0f;
+    return (x >= (k.x1.load() - p) && x <= (k.x2.load() + p) &&
+            y >= (k.y1.load() - p) && y <= (k.y2.load() + p));
+}
+
+static void prosesDragTombol()
+{
+    if (!gTombolDibuat.load() || !gDragModeAktif.load()) return;
+    if (gFnTouchIsDown == nullptr || gFnTouchGetPos == nullptr)
+    {
+        if (!gDragSudahLogNull)
+        {
+            gDragSudahLogNull = true;
+            tulisLogTombol("DRAG GAGAL: simbol CTouchInterface tidak ditemukan.");
+        }
+        return;
+    }
+
+    int mask = gMaskTombolAktif.load();
+    int uPx = gUkuranBtnPx.load();
+    int maxX = (gLayarW.load() > uPx) ? (gLayarW.load() - uPx) : 0;
+    int maxY = (gLayarH.load() > uPx) ? (gLayarH.load() - uPx) : 0;
+
+    if (gDragPointerIdx >= 0 && gDragBtnIdx >= 0)
+    {
+        bool stillDown = gFnTouchIsDown(gDragPointerIdx);
+        if (stillDown)
+        {
+            JutsuVec2 pos = gFnTouchGetPos(gDragPointerIdx);
+            int nx = batasiInt(gDragStartBtnX + static_cast<int>(std::lround(pos.x - gDragStartTouchX)), 0, maxX);
+            int ny = batasiInt(gDragStartBtnY + static_cast<int>(std::lround(pos.y - gDragStartTouchY)), 0, maxY);
+            if (nx != gPosBtnX[gDragBtnIdx].load() || ny != gPosBtnY[gDragBtnIdx].load())
+            {
+                gPosBtnX[gDragBtnIdx].store(nx);
+                gPosBtnY[gDragBtnIdx].store(ny);
+                gPerluUpdatePosMask.fetch_or(1 << gDragBtnIdx);
+                float fU = static_cast<float>(uPx);
+                setKotakTombolIdx(gDragBtnIdx, static_cast<float>(nx), static_cast<float>(ny),
+                                  static_cast<float>(nx) + fU, static_cast<float>(ny) + fU, fU * 0.18f);
+            }
+        }
+        else
+        {
+            int k = gDragBtnIdx;
+            int fx = gPosBtnX[k].load();
+            int fy = gPosBtnY[k].load();
+            bool berubah = (std::abs(fx - gDragStartBtnX) >= 2 || std::abs(fy - gDragStartBtnY) >= 2);
+            if (berubah)
+            {
+                gTombol.posX[k] = fx;
+                gTombol.posY[k] = fy;
+                gPerluUpdatePosMask.fetch_or(1 << k);
+                simpanConfigKeIni();
+                if (gBisaDoVibro) aml->DoVibro(15);
+
+                char buf[128];
+                std::snprintf(buf, sizeof(buf), "DRAG_SIMPAN [%s] PosX=%d PosY=%d", gLabelSiap[k], fx, fy);
+                tulisLogTombol(buf);
+            }
+            gDragPointerIdx = -1;
+            gDragBtnIdx = -1;
+            gSedangDragAtomic.store(false);
+        }
+    }
+    else
+    {
+        const KotakTombol* semuaKotak[JUMLAH_JUTSU] = { &gKotakSHN, &gKotakSNR, &gKotakKTN };
+        for (int i = 0; i < 5; ++i)
+        {
+            bool down = gFnTouchIsDown(i);
+            if (down && !gDragWasDown[i])
+            {
+                JutsuVec2 pos = gFnTouchGetPos(i);
+                int hitIdx = -1;
+                float bestDist2 = 1e30f;
+                for (int k = 0; k < JUMLAH_JUTSU; ++k)
+                {
+                    if ((mask & (1 << k)) == 0) continue;
+                    if (!dalamKotakDrag(pos.x, pos.y, *semuaKotak[k])) continue;
+                    float cx = 0.5f * (semuaKotak[k]->x1.load() + semuaKotak[k]->x2.load());
+                    float cy = 0.5f * (semuaKotak[k]->y1.load() + semuaKotak[k]->y2.load());
+                    float ddx = pos.x - cx;
+                    float ddy = pos.y - cy;
+                    float dist2 = ddx * ddx + ddy * ddy;
+                    if (dist2 < bestDist2) { bestDist2 = dist2; hitIdx = k; }
+                }
+                if (hitIdx >= 0)
+                {
+                    gDragPointerIdx = i;
+                    gDragBtnIdx = hitIdx;
+                    gDragStartTouchX = pos.x;
+                    gDragStartTouchY = pos.y;
+                    gDragStartBtnX = gPosBtnX[hitIdx].load();
+                    gDragStartBtnY = gPosBtnY[hitIdx].load();
+                    gSedangDragAtomic.store(true);
+                    if (gBisaDoVibro) aml->DoVibro(10);
+
+                    char buf[128];
+                    std::snprintf(buf, sizeof(buf), "DRAG_MULAI [%s] ptr=%d btnAwal=(%d,%d)",
+                                  gLabelSiap[hitIdx], i, gDragStartBtnX, gDragStartBtnY);
+                    tulisLogTombol(buf);
+                    break;
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < 5; ++i) gDragWasDown[i] = gFnTouchIsDown(i);
+}
+
 static void prosesProbeTouch(double sekarang)
 {
-    if (!gTombolDibuat.load()) return;
+    if (!gTombolDibuat.load() || gDragModeAktif.load()) return;
     if (gFnTouchIsDown == nullptr || gFnTouchGetPos == nullptr) return;
     if (gFnFindPlayerPed == nullptr || gFnFindPlayerPed(0) == nullptr) return;
 
+    std::int64_t sekarangMs = static_cast<std::int64_t>(std::llround(sekarang * 1000.0));
     int nPtr = (gFnOSPointerNum != nullptr) ? gFnOSPointerNum() : -1;
     if (!gTouchInitLogged)
     {
@@ -1509,6 +1964,7 @@ static void prosesProbeTouch(double sekarang)
         tulisLogTombol(initBuf);
     }
 
+    int mask = gMaskTombolAktif.load();
     for (int i = 0; i < 5; ++i)
     {
         bool down = gFnTouchIsDown(i);
@@ -1529,29 +1985,27 @@ static void prosesProbeTouch(double sekarang)
             const KotakTombol* semuaKotak[JUMLAH_JUTSU] = { &gKotakSHN, &gKotakSNR, &gKotakKTN };
             for (int k = 0; k < JUMLAH_JUTSU; ++k)
             {
+                if ((mask & (1 << k)) == 0) continue;
                 if (!dalamKotak(pos.x, pos.y, *semuaKotak[k])) continue;
                 float cx = 0.5f * (semuaKotak[k]->x1.load() + semuaKotak[k]->x2.load());
                 float cy = 0.5f * (semuaKotak[k]->y1.load() + semuaKotak[k]->y2.load());
                 float ddx = pos.x - cx;
                 float ddy = pos.y - cy;
                 float dist2 = ddx * ddx + ddy * ddy;
-                if (dist2 < bestDist2)
-                {
-                    bestDist2 = dist2;
-                    hitIdx = k;
-                }
+                if (dist2 < bestDist2) { bestDist2 = dist2; hitIdx = k; }
             }
 
             if (hitIdx >= 0)
             {
                 double cd = ambilCooldownJutsu(hitIdx);
                 double jedaMin = (cd > 0.06) ? cd : 0.06;
-                if (sekarang >= gCooldownSampai[hitIdx] &&
+                if (sekarangMs >= gCooldownSampaiMs[hitIdx].load() &&
                     sekarang - gWaktuTouchTombol[hitIdx] >= jedaMin)
                 {
+                    std::int64_t cdMs = (cd > 0.0) ? static_cast<std::int64_t>(std::llround(cd * 1000.0)) : 0;
                     gWaktuTouchTombol[hitIdx] = sekarang;
-                    gCooldownSampai[hitIdx] = sekarang + cd;
-                    ++gJumlahKetuk[hitIdx];
+                    gCooldownSampaiMs[hitIdx].store(sekarangMs + cdMs);
+                    gJumlahKetuk[hitIdx].fetch_add(1);
                     if (gBisaDoVibro) aml->DoVibro(25);
 
                     if (hitIdx == 0)      { tulisLogTombol("TOUCH_HIT: SHN (multi-touch)"); gMintaShunshin.store(true); }
@@ -1564,7 +2018,6 @@ static void prosesProbeTouch(double sekarang)
     }
 }
 
-          
 static void jalankanShunshin()
 {
     if (!gShunshin.aktif) return;
@@ -2127,6 +2580,8 @@ static void sinkronKotakTombolDiUI(JNIEnv* env)
                 if (!cekErrorJNI(env, "decor size") && dw > 0 && dh > 0)
                 {
                     gSudahLogDecor = true;
+                    gLayarW.store((dw >= dh) ? static_cast<int>(dw) : static_cast<int>(dh));
+                    gLayarH.store((dw < dh) ? static_cast<int>(dw) : static_cast<int>(dh));
                     jint dScr[2] = { 0, 0 };
                     jint dWin[2] = { 0, 0 };
                     env->CallVoidMethod(decor, sMidLocScreen, arr);
@@ -2148,6 +2603,12 @@ static void sinkronKotakTombolDiUI(JNIEnv* env)
             }
             env->DeleteLocalRef(win);
         }
+    }
+
+    if (gSedangDragAtomic.load())
+    {
+        env->DeleteLocalRef(arr);
+        return;
     }
 
     for (int i = 0; i < JUMLAH_JUTSU; ++i)
@@ -2209,9 +2670,71 @@ static void pollTombolDiUI(void* /*data*/)
     JNIEnv* env = aml->GetJNIEnvironment();
     if (env == nullptr || !gMidIsChecked || !gMidSetChecked) return;
 
+    // 1) Terapkan perpindahan posisi dari prosesDragTombol()
+    int updMask = gPerluUpdatePosMask.exchange(0);
+    if (updMask != 0)
+    {
+        for (int i = 0; i < JUMLAH_JUTSU; ++i)
+        {
+            if ((updMask & (1 << i)) == 0 || gBtnRef[i] == nullptr) continue;
+            int nx = gPosBtnX[i].load();
+            int ny = gPosBtnY[i].load();
+            if (gPakaiWindowManager && gWmRef != nullptr && gBtnWmParamsRef[i] != nullptr &&
+                gFidLpX != nullptr && gFidLpY != nullptr && gMidWmUpdateLayout != nullptr)
+            {
+                env->SetIntField(gBtnWmParamsRef[i], gFidLpX, nx);
+                env->SetIntField(gBtnWmParamsRef[i], gFidLpY, ny);
+                env->CallVoidMethod(gWmRef, gMidWmUpdateLayout, gBtnRef[i], gBtnWmParamsRef[i]);
+                cekErrorJNI(env, "wm.updateViewLayout drag");
+            }
+            else if (gMidGetLP != nullptr && gMidSetLP != nullptr && gMidFlpSetMargins != nullptr)
+            {
+                jobject flp = env->CallObjectMethod(gBtnRef[i], gMidGetLP);
+                if (flp != nullptr && !cekErrorJNI(env, "getLayoutParams"))
+                {
+                    env->CallVoidMethod(flp, gMidFlpSetMargins, nx, ny, 0, 0);
+                    env->CallVoidMethod(gBtnRef[i], gMidSetLP, flp);
+                    cekErrorJNI(env, "setLayoutParams");
+                    env->DeleteLocalRef(flp);
+                }
+            }
+        }
+    }
+
     sinkronKotakTombolDiUI(env);
 
-    double sekarang = waktuSekarangDetik();
+    // 2) Cek tombol "SIMPAN" saat ModeGeser=1
+    if (gDragModeAktif.load() && gSaveBtnRef != nullptr)
+    {
+        jboolean sDicek = env->CallBooleanMethod(gSaveBtnRef, gMidIsChecked);
+        if (cekErrorJNI(env, "save isChecked")) sDicek = JNI_FALSE;
+        jboolean sTekan = JNI_FALSE;
+        if (gMidIsPressed != nullptr)
+        {
+            sTekan = env->CallBooleanMethod(gSaveBtnRef, gMidIsPressed);
+            if (cekErrorJNI(env, "save isPressed")) sTekan = JNI_FALSE;
+        }
+        bool klikSimpan = (sTekan == JNI_TRUE && !gSaveWasPressed) || (sDicek == JNI_TRUE);
+        gSaveWasPressed = (sTekan == JNI_TRUE);
+        if (sDicek == JNI_TRUE)
+        {
+            env->CallVoidMethod(gSaveBtnRef, gMidSetChecked, JNI_FALSE);
+            cekErrorJNI(env, "save setChecked(false)");
+        }
+        if (klikSimpan)
+        {
+            gDragModeAktif.store(false);
+            terapkanModeGeserDiUI(env, false);
+            gMintaKunciModeGeser.store(true);
+            gSaveWasPressed = false;
+            if (gBisaDoVibro) aml->DoVibro(30);
+            if (gBisaShowToast) aml->ShowToast(false, "Posisi tombol tersimpan & terkunci!");
+        }
+        return;
+    }
+
+    // 3) Poll normal (rising-edge agar tahan tombol saat CD=0.0s tidak spam 35x)
+    std::int64_t sekarangMs = waktuSekarangMs();
     float cooldownJutsu[JUMLAH_JUTSU] = { gShunshin.cooldown, gShinra.cooldown, gKaton.cooldown };
 
     for (int i = 0; i < JUMLAH_JUTSU; ++i)
@@ -2219,70 +2742,63 @@ static void pollTombolDiUI(void* /*data*/)
         jobject btn = gBtnRef[i];
         if (btn == nullptr) continue;
 
-                static jmethodID sMidIsPressed = nullptr;
-        static bool sSudahCariPressed = false;
-        if (!sSudahCariPressed)
-        {
-            sSudahCariPressed = true;
-            jclass clsBtnTmp = env->GetObjectClass(btn);
-            if (!cekErrorJNI(env, "GetObjectClass btn") && clsBtnTmp != nullptr)
-            {
-                sMidIsPressed = env->GetMethodID(clsBtnTmp, "isPressed", "()Z");
-                if (cekErrorJNI(env, "get isPressed")) sMidIsPressed = nullptr;
-                env->DeleteLocalRef(clsBtnTmp);
-            }
-        }
-
         jboolean dicek = env->CallBooleanMethod(btn, gMidIsChecked);
         if (cekErrorJNI(env, "isChecked")) continue;
 
         jboolean ditekan = JNI_FALSE;
-        if (sMidIsPressed != nullptr)
+        if (gMidIsPressed != nullptr)
         {
-            ditekan = env->CallBooleanMethod(btn, sMidIsPressed);
+            ditekan = env->CallBooleanMethod(btn, gMidIsPressed);
             if (cekErrorJNI(env, "isPressed")) ditekan = JNI_FALSE;
         }
 
-        if (dicek == JNI_TRUE || ditekan == JNI_TRUE)
+        bool picu = false;
+        if (ditekan == JNI_TRUE)
         {
-            if (dicek == JNI_TRUE)
+            if (!gBtnWasPressed[i])
             {
-                env->CallVoidMethod(btn, gMidSetChecked, JNI_FALSE);
-                cekErrorJNI(env, "setChecked(false)");
-            }
-            
-
-            if (sekarang >= gCooldownSampai[i])
-            {
-                gCooldownSampai[i] = sekarang + static_cast<double>(cooldownJutsu[i]);
-                ++gJumlahKetuk[i];
-
-                                if (gBisaDoVibro) aml->DoVibro(25);
-                
-                                                if (i == 0)
-                {
-                    gMintaShunshin.store(true);
-                }
-                else if (i == 1)
-                {
-                    gMintaShinra.store(true);
-                }
-                else if (i == 2)
-                {
-                    gMintaKaton.store(true);
-                }
-
-
-
-                char buf[140];
-                std::snprintf(buf, sizeof(buf), "TOMBOL DIKETUK: %s (total #%d, CD=%.1fs)",
-                    gNamaJutsu[i], gJumlahKetuk[i], cooldownJutsu[i]);
-                tulisLogTombol(buf);
+                gBtnWasPressed[i] = true;
+                gBtnFiredWhileHeld[i] = true;
+                picu = true;
             }
         }
+        else
+        {
+            if (dicek == JNI_TRUE && !gBtnFiredWhileHeld[i])
+            {
+                picu = true;
+            }
+            gBtnWasPressed[i] = false;
+            gBtnFiredWhileHeld[i] = false;
+        }
 
-        // Hitung & perbarui tampilan cooldown hanya saat angka detiknya berubah
-        double sisa = gCooldownSampai[i] - sekarang;
+        if (dicek == JNI_TRUE)
+        {
+            env->CallVoidMethod(btn, gMidSetChecked, JNI_FALSE);
+            cekErrorJNI(env, "setChecked(false)");
+        }
+
+        if (picu && sekarangMs >= gCooldownSampaiMs[i].load())
+        {
+            std::int64_t cdMs = (cooldownJutsu[i] > 0.0f)
+                ? static_cast<std::int64_t>(std::llround(static_cast<double>(cooldownJutsu[i]) * 1000.0))
+                : 0;
+            gCooldownSampaiMs[i].store(sekarangMs + cdMs);
+            int noKetuk = gJumlahKetuk[i].fetch_add(1) + 1;
+
+            if (gBisaDoVibro) aml->DoVibro(25);
+
+            if (i == 0)      gMintaShunshin.store(true);
+            else if (i == 1) gMintaShinra.store(true);
+            else if (i == 2) gMintaKaton.store(true);
+
+            char buf[140];
+            std::snprintf(buf, sizeof(buf), "TOMBOL DIKETUK: %s (total #%d, CD=%.1fs)",
+                gNamaJutsu[i], noKetuk, cooldownJutsu[i]);
+            tulisLogTombol(buf);
+        }
+
+        double sisa = static_cast<double>(gCooldownSampaiMs[i].load() - sekarangMs) / 1000.0;
         int detikTampil = (sisa >= 0.5) ? static_cast<int>(std::ceil(sisa)) : 0;
         if (detikTampil != gDetikTerakhir[i])
         {
@@ -2794,7 +3310,32 @@ static void probeBlokStreaming()
     prosesGelombangShinra(sekarang);
     prosesHapusAsapShinra(sekarang);
     prosesStopAnimJutsu(sekarang);
-    prosesProbeTouch(sekarang);
+    if (gMintaKunciModeGeser.exchange(false))
+    {
+        int mask = gMaskTombolAktif.load();
+        for (int i = 0; i < JUMLAH_JUTSU; ++i)
+        {
+            if ((mask & (1 << i)) == 0) continue;
+            gTombol.posX[i] = gPosBtnX[i].load();
+            gTombol.posY[i] = gPosBtnY[i].load();
+        }
+        gTombol.modeGeser = false;
+        gDragPointerIdx = -1;
+        gDragBtnIdx = -1;
+        for (int i = 0; i < 5; ++i) gDragWasDown[i] = false;
+        gSedangDragAtomic.store(false);
+        simpanConfigKeIni();
+        tulisLogTombol("DRAG_MODE: SELESAI -> ModeGeser=0 disimpan ke JutsuPack.ini");
+    }
+
+    if (gDragModeAktif.load())
+    {
+        prosesDragTombol();
+    }
+    else
+    {
+        prosesProbeTouch(sekarang);
+    }
     probeBlokStreaming();
     
 
@@ -2814,8 +3355,9 @@ static void probeBlokStreaming()
     }
     else
     {
-        // Cek ketukan tombol & update cooldown tiap 0.08 detik (ringan di CPU)
-        if (sekarang - gWaktuPollTerakhir >= 0.03 && !gTaskSedangJalan.exchange(true))
+        // Poll lebih cepat (16ms) saat drag agar posisi terasa responsif, 25ms saat normal
+        double intervalPoll = (gPerluUpdatePosMask.load() != 0 || gSedangDragAtomic.load()) ? 0.016 : 0.025;
+        if (sekarang - gWaktuPollTerakhir >= intervalPoll && !gTaskSedangJalan.exchange(true))
         {
             gWaktuPollTerakhir = sekarang;
             if (!aml->PushToJavaUIThread(pollTombolDiUI, nullptr))
