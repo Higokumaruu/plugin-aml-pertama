@@ -159,6 +159,18 @@ static bool  gBtnWasPressed[JUMLAH_JUTSU] = { false, false, false, false };
 static bool  gBtnFiredWhileHeld[JUMLAH_JUTSU] = { false, false, false, false };
 static bool  gSaveWasPressed = false;
 
+// Status siklus tombol, task UI thread, dan loop game
+static std::atomic<bool>         gTombolDibuat(false);
+static std::atomic<bool>         gTaskSedangJalan(false);
+static std::atomic<int>          gJumlahKetuk[JUMLAH_JUTSU];
+static std::atomic<std::int64_t> gCooldownSampaiMs[JUMLAH_JUTSU];
+static int                       gDetikTerakhir[JUMLAH_JUTSU] = { 0, 0, 0, 0 };
+static bool                      gSudahLogTungguActivity = false;
+static bool                      gSudahLogTungguToken = false;
+static bool                      gGameLoopPernahJalan = false;
+static double                    gWaktuCobaBuat = -10.0;
+static double                    gWaktuPollTerakhir = -10.0;
+
 // Fungsi asli CGame::Process()
 static void (*Orig_CGameProcess)() = nullptr;
 
@@ -332,6 +344,7 @@ static void muatConfig(const std::string& pathIni)
 
     char barisBuffer[256];
     std::string bagianAktif = "";
+    bool adaBagianTombol = false;
     bool adaBagianKamui = false;
 
     while (std::fgets(barisBuffer, sizeof(barisBuffer), f) != nullptr)
@@ -342,6 +355,7 @@ static void muatConfig(const std::string& pathIni)
         if (baris.front() == '[' && baris.back() == ']')
         {
             bagianAktif = rapikanTeks(baris.substr(1, baris.size() - 2));
+            if (bagianAktif == "Tombol") adaBagianTombol = true;
             if (bagianAktif == "Kamui") adaBagianKamui = true;
             continue;
         }
@@ -442,7 +456,8 @@ static void tulisLogStatus(const std::string& pathLog)
         gShinra.aktif ? 1 : 0, gShinra.radius, gShinra.kekuatan, gShinra.cooldown);
     std::fprintf(f, "Katon: Aktif=%d | JumlahLedakan=%d | JarakAntar=%.1f | Cooldown=%.1f\n",
         gKaton.aktif ? 1 : 0, gKaton.jumlahLedakan, gKaton.jarakAntar, gKaton.cooldown);
-        std::fprintf(f, "Kamui: Aktif=%d (Pure Toggle ON/OFF, Debounce=0.06s)\n", gKamui.aktif ? 1 : 0);
+    std::fprintf(f, "Kamui: Aktif=%d (Pure Toggle ON/OFF, Debounce=0.06s)\n", gKamui.aktif ? 1 : 0);
+    std::fprintf(f, "Tombol: Ukuran=%d | Transparansi=%d%% | JarakTepiKanan=%d | PosisiAtasPersen=%d%% | JarakAntar=%d | Susunan=%s\n",
         gTombol.ukuran, gTombol.transparansi, gTombol.jarakTepiKanan,
         gTombol.posisiAtasPersen, gTombol.jarakAntar,
         gTombol.susunanVertikal ? "Vertikal" : "Horizontal");
@@ -1177,7 +1192,7 @@ static KotakTombol gKotakSNR;
 static KotakTombol gKotakKTN;
 static KotakTombol gKotakKMU;
 
-static static double gWaktuMulaiTombol[JUMLAH_JUTSU] = { -100.0, -100.0, -100.0, -100.0 };
+static double gWaktuHitTombol[JUMLAH_JUTSU] = { -100.0, -100.0, -100.0, -100.0 };
 static double gWaktuTouchTombol[JUMLAH_JUTSU] = { -100.0, -100.0, -100.0, -100.0 };
 // Sesuaikan nilai cooldown multi-touch (detik) dengan CD masing-masing jurus
 static double ambilCooldownJutsu(int idx)
