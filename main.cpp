@@ -1515,7 +1515,7 @@ static void prosesProbeTouch(double sekarang)
         if (down && !gTouchWasDown[i])
         {
             JutsuVec2 pos = gFnTouchGetPos(i);
-            if (gTouchLogCount < 40)
+            if (gTouchLogCount < 60)
             {
                 char buf[128];
                 std::snprintf(buf, sizeof(buf), "TOUCH_DOWN idx=%d x=%.1f y=%.1f nPtr=%d",
@@ -1525,9 +1525,22 @@ static void prosesProbeTouch(double sekarang)
             }
 
             int hitIdx = -1;
-            if (dalamKotak(pos.x, pos.y, gKotakSHN))      hitIdx = 0;
-            else if (dalamKotak(pos.x, pos.y, gKotakSNR)) hitIdx = 1;
-            else if (dalamKotak(pos.x, pos.y, gKotakKTN)) hitIdx = 2;
+            float bestDist2 = 1e30f;
+            const KotakTombol* semuaKotak[JUMLAH_JUTSU] = { &gKotakSHN, &gKotakSNR, &gKotakKTN };
+            for (int k = 0; k < JUMLAH_JUTSU; ++k)
+            {
+                if (!dalamKotak(pos.x, pos.y, *semuaKotak[k])) continue;
+                float cx = 0.5f * (semuaKotak[k]->x1.load() + semuaKotak[k]->x2.load());
+                float cy = 0.5f * (semuaKotak[k]->y1.load() + semuaKotak[k]->y2.load());
+                float ddx = pos.x - cx;
+                float ddy = pos.y - cy;
+                float dist2 = ddx * ddx + ddy * ddy;
+                if (dist2 < bestDist2)
+                {
+                    bestDist2 = dist2;
+                    hitIdx = k;
+                }
+            }
 
             if (hitIdx >= 0)
             {
@@ -2042,6 +2055,152 @@ static void prosesRantaiKaton(double sekarang)
 }
 
 
+static int gPrevKotak[JUMLAH_JUTSU][4] = {
+    { -1, -1, -1, -1 },
+    { -1, -1, -1, -1 },
+    { -1, -1, -1, -1 }
+};
+static bool gSudahLogDecor = false;
+
+static void sinkronKotakTombolDiUI(JNIEnv* env)
+{
+    if (env == nullptr || !gTombolDibuat.load()) return;
+
+    static bool sSudahCariViewMid = false;
+    static jmethodID sMidLocScreen = nullptr;
+    static jmethodID sMidLocWin = nullptr;
+    static jmethodID sMidGetW = nullptr;
+    static jmethodID sMidGetH = nullptr;
+    static jmethodID sMidActWin = nullptr;
+    static jmethodID sMidGetDecor = nullptr;
+
+    if (!sSudahCariViewMid)
+    {
+        sSudahCariViewMid = true;
+        jclass clsView = env->FindClass("android/view/View");
+        if (!cekErrorJNI(env, "FindClass View") && clsView != nullptr)
+        {
+            sMidLocScreen = env->GetMethodID(clsView, "getLocationOnScreen", "([I)V");
+            if (cekErrorJNI(env, "get getLocationOnScreen")) sMidLocScreen = nullptr;
+            sMidLocWin = env->GetMethodID(clsView, "getLocationInWindow", "([I)V");
+            if (cekErrorJNI(env, "get getLocationInWindow")) sMidLocWin = nullptr;
+            sMidGetW = env->GetMethodID(clsView, "getWidth", "()I");
+            if (cekErrorJNI(env, "get getWidth")) sMidGetW = nullptr;
+            sMidGetH = env->GetMethodID(clsView, "getHeight", "()I");
+            if (cekErrorJNI(env, "get getHeight")) sMidGetH = nullptr;
+            env->DeleteLocalRef(clsView);
+        }
+        if (gActivityRef != nullptr)
+        {
+            jclass clsAct = env->GetObjectClass(gActivityRef);
+            if (!cekErrorJNI(env, "GetObjectClass act") && clsAct != nullptr)
+            {
+                sMidActWin = env->GetMethodID(clsAct, "getWindow", "()Landroid/view/Window;");
+                if (cekErrorJNI(env, "get getWindow")) sMidActWin = nullptr;
+                env->DeleteLocalRef(clsAct);
+            }
+        }
+        jclass clsWin = env->FindClass("android/view/Window");
+        if (!cekErrorJNI(env, "FindClass Window") && clsWin != nullptr)
+        {
+            sMidGetDecor = env->GetMethodID(clsWin, "getDecorView", "()Landroid/view/View;");
+            if (cekErrorJNI(env, "get getDecorView")) sMidGetDecor = nullptr;
+            env->DeleteLocalRef(clsWin);
+        }
+    }
+
+    if (sMidLocScreen == nullptr || sMidGetW == nullptr || sMidGetH == nullptr) return;
+
+    jintArray arr = env->NewIntArray(2);
+    if (arr == nullptr || cekErrorJNI(env, "NewIntArray(2)")) return;
+
+    if (!gSudahLogDecor && gActivityRef != nullptr && sMidActWin != nullptr && sMidGetDecor != nullptr)
+    {
+        jobject win = env->CallObjectMethod(gActivityRef, sMidActWin);
+        if (!cekErrorJNI(env, "getWindow") && win != nullptr)
+        {
+            jobject decor = env->CallObjectMethod(win, sMidGetDecor);
+            if (!cekErrorJNI(env, "getDecorView") && decor != nullptr)
+            {
+                jint dw = env->CallIntMethod(decor, sMidGetW);
+                jint dh = env->CallIntMethod(decor, sMidGetH);
+                if (!cekErrorJNI(env, "decor size") && dw > 0 && dh > 0)
+                {
+                    gSudahLogDecor = true;
+                    jint dScr[2] = { 0, 0 };
+                    jint dWin[2] = { 0, 0 };
+                    env->CallVoidMethod(decor, sMidLocScreen, arr);
+                    if (!cekErrorJNI(env, "decor locScreen")) env->GetIntArrayRegion(arr, 0, 2, dScr);
+                    if (sMidLocWin != nullptr)
+                    {
+                        env->CallVoidMethod(decor, sMidLocWin, arr);
+                        if (!cekErrorJNI(env, "decor locWin")) env->GetIntArrayRegion(arr, 0, 2, dWin);
+                    }
+                    char dBuf[160];
+                    std::snprintf(dBuf, sizeof(dBuf),
+                                  "DECOR_UI size=%dx%d scr=(%d,%d) win=(%d,%d)",
+                                  static_cast<int>(dw), static_cast<int>(dh),
+                                  static_cast<int>(dScr[0]), static_cast<int>(dScr[1]),
+                                  static_cast<int>(dWin[0]), static_cast<int>(dWin[1]));
+                    tulisLogTombol(dBuf);
+                }
+                env->DeleteLocalRef(decor);
+            }
+            env->DeleteLocalRef(win);
+        }
+    }
+
+    for (int i = 0; i < JUMLAH_JUTSU; ++i)
+    {
+        jobject btn = gBtnRef[i];
+        if (btn == nullptr) continue;
+
+        jint w = env->CallIntMethod(btn, sMidGetW);
+        jint h = env->CallIntMethod(btn, sMidGetH);
+        if (cekErrorJNI(env, "btn size") || w <= 0 || h <= 0) continue;
+
+        jint scr[2] = { 0, 0 };
+        env->CallVoidMethod(btn, sMidLocScreen, arr);
+        if (cekErrorJNI(env, "btn locScreen")) continue;
+        env->GetIntArrayRegion(arr, 0, 2, scr);
+
+        if (scr[0] != gPrevKotak[i][0] || scr[1] != gPrevKotak[i][1] ||
+            w != gPrevKotak[i][2] || h != gPrevKotak[i][3])
+        {
+            gPrevKotak[i][0] = static_cast<int>(scr[0]);
+            gPrevKotak[i][1] = static_cast<int>(scr[1]);
+            gPrevKotak[i][2] = static_cast<int>(w);
+            gPrevKotak[i][3] = static_cast<int>(h);
+
+            jint wloc[2] = { 0, 0 };
+            if (sMidLocWin != nullptr)
+            {
+                env->CallVoidMethod(btn, sMidLocWin, arr);
+                if (!cekErrorJNI(env, "btn locWin")) env->GetIntArrayRegion(arr, 0, 2, wloc);
+            }
+
+            float x1 = static_cast<float>(scr[0]);
+            float y1 = static_cast<float>(scr[1]);
+            float x2 = static_cast<float>(scr[0] + w);
+            float y2 = static_cast<float>(scr[1] + h);
+            float minDim = static_cast<float>((w < h) ? w : h);
+            float padPx = minDim * 0.18f;
+            setKotakTombolIdx(i, x1, y1, x2, y2, padPx);
+
+            char kBuf[192];
+            std::snprintf(kBuf, sizeof(kBuf),
+                          "KOTAK_REAL[%d] scr=(%d,%d) win=(%d,%d) sz=%dx%d -> x=%.0f..%.0f y=%.0f..%.0f pad=%.0f",
+                          i, static_cast<int>(scr[0]), static_cast<int>(scr[1]),
+                          static_cast<int>(wloc[0]), static_cast<int>(wloc[1]),
+                          static_cast<int>(w), static_cast<int>(h),
+                          x1, x2, y1, y2, (padPx < 12.0f) ? 12.0f : padPx);
+            tulisLogTombol(kBuf);
+        }
+    }
+
+    env->DeleteLocalRef(arr);
+}
+
 static void pollTombolDiUI(void* /*data*/)
 {
     LepasTaskGuard lepas;
@@ -2049,6 +2208,8 @@ static void pollTombolDiUI(void* /*data*/)
 
     JNIEnv* env = aml->GetJNIEnvironment();
     if (env == nullptr || !gMidIsChecked || !gMidSetChecked) return;
+
+    sinkronKotakTombolDiUI(env);
 
     double sekarang = waktuSekarangDetik();
     float cooldownJutsu[JUMLAH_JUTSU] = { gShunshin.cooldown, gShinra.cooldown, gKaton.cooldown };
