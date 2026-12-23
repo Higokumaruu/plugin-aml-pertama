@@ -2012,6 +2012,7 @@ enum KamuiVehKind : int
     KVK_TRAIN   = 10
 };
 
+static const char* namaJenisKendaraanKamui(int kind);
 static double gKamuiLastEmergencyTp    = -100.0;
 static double gKamuiLastVehEmergencyTp = -100.0;
 static double gKamuiLastTrlEmergencyTp = -100.0;
@@ -2340,6 +2341,8 @@ static int mapLabelKamuiV5(const char* label)
     if (std::strcmp(label, "AirColSkip") == 0)    return KV5_AIR_COL_SKIP;
     return KV5_OTHER;
 }
+
+static const char* namaJenisKendaraanKamui(int kind);
 
 static void catatKamuiV3Hit(const char* label)
 {
