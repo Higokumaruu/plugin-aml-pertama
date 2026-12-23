@@ -2174,6 +2174,58 @@ static FnProcessShift         Orig_ProcessShift         = nullptr;
 static FnPosPedOutOfColVeh    Orig_PosPedOutOfColVeh    = nullptr;
 static FnTaskSimpleProcessPed Orig_TaskFall_ProcessPed  = nullptr;
 
+// === KAMUI v5: State Tambahan (Air-Phasing, Counter Per-Label, Hook Baru) ===
+static constexpr float  kKamuiAirMoveSpeedMin    = 2.20f; // m/detik (dari delta posisi live, tanpa offset memori)
+static constexpr float  kKamuiAirGroundClearMin  = 1.25f; // di atas groundZ saat takeoff/terbang
+static constexpr double kKamuiAirHoldAfterMove   = 1.10;  // tahan mode air-phasing sesaat setelah melambat
+
+static std::atomic<bool>   gKamuiAirPhasingOn(false);
+static std::atomic<bool>   gKamuiExitAirPhasingOn(false);
+static double              gKamuiVehLastMoveTime   = -100.0;
+static double              gKamuiLastAirDiagLog    = -100.0;
+static double              gKamuiLastHitSummaryLog = -100.0;
+static bool                gKamuiPrevVehPosValid   = false;
+static CVector             gKamuiPrevVehPos        = { 0.0f, 0.0f, 0.0f };
+static double              gKamuiPrevVehPosTime    = -100.0;
+static float               gKamuiVehEstSpeed       = 0.0f;
+
+// Signature tambahan V5 (terkonfirmasi ada di JutsuPack_tombol_log_4.txt)
+using FnReduceVehicleDamage        = void (*)(void*, float*);
+using FnProcCtrlColCheck           = void (*)(void*, bool);
+using FnUpdateMovingCollision      = void (*)(void*, float);
+using FnAddMovingCollisionSpeed    = void (*)(void*, CVector*);
+using FnAddExplosion               = bool (*)(void*, void*, int, CVector, std::uint32_t, std::uint8_t, float, std::uint8_t);
+
+static FnVehicleDamage             Orig_PlaneVehicleDamage       = nullptr;
+static FnReduceVehicleDamage       Orig_ReduceVehicleDamage      = nullptr;
+static FnProcCtrlColCheck          Orig_AutoProcCtrlColCheck     = nullptr;
+static FnProcCtrlColCheck          Orig_VehProcCtrlColCheck      = nullptr;
+static FnProcCtrlColCheck          Orig_BikeProcCtrlColCheck     = nullptr;
+static FnUpdateMovingCollision     Orig_AutoUpdateMovingCol      = nullptr;
+static FnAddMovingCollisionSpeed   Orig_VehAddMovingColSpeed     = nullptr;
+static FnAddMovingCollisionSpeed   Orig_AutoAddMovingColSpeed    = nullptr;
+static FnAddExplosion              Orig_AddExplosion             = nullptr;
+
+// Counter per-label agar spam AutoVehDmg / DoBladeCol tidak menelan log Plane/Boat/Auto
+enum KamuiV5HitIdx : int
+{
+    KV5_AUTO_DMG = 0,
+    KV5_BIKE_DMG,
+    KV5_VEH_DMG,
+    KV5_PLANE_DMG,
+    KV5_REDUCE_DMG,
+    KV5_BLADE_COL,
+    KV5_CTRL_COL_CHK,
+    KV5_UPD_MOV_COL,
+    KV5_ADD_MOV_SPD,
+    KV5_ADD_EXPL,
+    KV5_AIR_COL_SKIP,
+    KV5_OTHER,
+    KV5_HIT_COUNT
+};
+static std::atomic<int> gKamuiV5HitTotal[KV5_HIT_COUNT] = {};
+static std::atomic<int> gKamuiV5HitFirst[KV5_HIT_COUNT] = {};
+
 static inline std::uintptr_t stripTbiPtr(std::uintptr_t p)
 {
     return p & 0x00FFFFFFFFFFFFFFULL;
@@ -2272,15 +2324,91 @@ static inline void catatOverlapVehGrace(void* targetVeh)
     }
 }
 
+static int mapLabelKamuiV5(const char* label)
+{
+    if (label == nullptr) return KV5_OTHER;
+    if (std::strcmp(label, "AutoVehDmg") == 0)    return KV5_AUTO_DMG;
+    if (std::strcmp(label, "BikeVehDmg") == 0)    return KV5_BIKE_DMG;
+    if (std::strcmp(label, "VehBaseDmg") == 0)    return KV5_VEH_DMG;
+    if (std::strcmp(label, "PlaneVehDmg") == 0)   return KV5_PLANE_DMG;
+    if (std::strcmp(label, "ReduceVehDmg") == 0)  return KV5_REDUCE_DMG;
+    if (std::strcmp(label, "DoBladeCol") == 0)    return KV5_BLADE_COL;
+    if (std::strcmp(label, "CtrlColCheck") == 0)  return KV5_CTRL_COL_CHK;
+    if (std::strcmp(label, "UpdMovCol") == 0)     return KV5_UPD_MOV_COL;
+    if (std::strcmp(label, "AddMovColSpd") == 0)  return KV5_ADD_MOV_SPD;
+    if (std::strcmp(label, "AddExplosion") == 0)  return KV5_ADD_EXPL;
+    if (std::strcmp(label, "AirColSkip") == 0)    return KV5_AIR_COL_SKIP;
+    return KV5_OTHER;
+}
+
 static void catatKamuiV3Hit(const char* label)
 {
-    int n = gKamuiV3HitLogCount.fetch_add(1);
-    if (n < 60)
+    int idx = mapLabelKamuiV5(label);
+    int prev = gKamuiV5HitTotal[idx].fetch_add(1);
+    // Log 3 kejadian pertama tiap kategori agar Plane/Boat/AddExplosion tidak tertutup spam Heli
+    if (prev < 3)
     {
-        char buf[96];
-        std::snprintf(buf, sizeof(buf), "KAMUI_HIT [%s] #%d", label, n + 1);
+        char buf[120];
+        std::snprintf(buf, sizeof(buf), "KAMUI_V5_HIT [%s] #%d (kind=%s)",
+                      label != nullptr ? label : "?", prev + 1,
+                      namaJenisKendaraanKamui(gKamuiVehKind.load()));
         tulisLogTombol(buf);
     }
+}
+
+static void cetakRingkasanKamuiV5(double sekarang, bool paksa = false)
+{
+    if (!paksa && (sekarang - gKamuiLastHitSummaryLog < 2.0)) return;
+    int totalAll = 0;
+    for (int i = 0; i < KV5_HIT_COUNT; ++i) totalAll += gKamuiV5HitTotal[i].load();
+    if (totalAll == 0) return;
+
+    gKamuiLastHitSummaryLog = sekarang;
+    char buf[240];
+    std::snprintf(buf, sizeof(buf),
+        "KAMUI_V5_SUM [kind=%s] aDmg=%d pDmg=%d bDmg=%d vDmg=%d rDmg=%d blade=%d chk=%d upd=%d mov=%d expl=%d airSkip=%d",
+        namaJenisKendaraanKamui(gKamuiVehKind.load()),
+        gKamuiV5HitTotal[KV5_AUTO_DMG].load(),
+        gKamuiV5HitTotal[KV5_PLANE_DMG].load(),
+        gKamuiV5HitTotal[KV5_BIKE_DMG].load(),
+        gKamuiV5HitTotal[KV5_VEH_DMG].load(),
+        gKamuiV5HitTotal[KV5_REDUCE_DMG].load(),
+        gKamuiV5HitTotal[KV5_BLADE_COL].load(),
+        gKamuiV5HitTotal[KV5_CTRL_COL_CHK].load(),
+        gKamuiV5HitTotal[KV5_UPD_MOV_COL].load(),
+        gKamuiV5HitTotal[KV5_ADD_MOV_SPD].load(),
+        gKamuiV5HitTotal[KV5_ADD_EXPL].load(),
+        gKamuiV5HitTotal[KV5_AIR_COL_SKIP].load());
+    tulisLogTombol(buf);
+}
+
+static void resetRingkasanKamuiV5()
+{
+    for (int i = 0; i < KV5_HIT_COUNT; ++i)
+    {
+        gKamuiV5HitTotal[i].store(0);
+        gKamuiV5HitFirst[i].store(0);
+    }
+    gKamuiPrevVehPosValid = false;
+    gKamuiVehEstSpeed     = 0.0f;
+    gKamuiVehLastMoveTime = -100.0;
+    gKamuiAirPhasingOn.store(false);
+}
+
+static inline bool apakahAirVehAktifKamui(void* ent)
+{
+    if (ent == nullptr) return false;
+    if (apakahKamuiPhasingAktif() && ent == gKamuiVehiclePtr.load())
+    {
+        int k = gKamuiVehKind.load();
+        return (k == KVK_HELI || k == KVK_PLANE) && gKamuiAirPhasingOn.load();
+    }
+    if (gKamuiExitVehGrace.load() > 0 && ent == gKamuiExitVehPtr.load())
+    {
+        int k = gKamuiExitVehKind.load();
+        return (k == KVK_HELI || k == KVK_PLANE) && gKamuiExitAirPhasingOn.load();
+    }
+    return false;
 }
 
 static inline bool apakahVtableCepat(void* ent, std::uintptr_t ztvBase)
@@ -2831,6 +2959,8 @@ static void simpanKeExitVehGrace(void* oldVeh, void* oldTrl)
     gKamuiExitVehLastGroundZ = gKamuiLastGroundZ;
     gKamuiExitVehHoldGround.store(false);
     gKamuiExitVehCalibFromGround = gKamuiVehCalibFromGround;
+    gKamuiExitAirPhasingOn.store(gKamuiAirPhasingOn.load());
+    
 
     if (oldTrl != nullptr)
     {
@@ -3172,9 +3302,55 @@ static void jagaBatasZKamuiVeh(void* veh, int kind,
     posZAtom.store(pos.z);
 
     // Perahu, Heli, Pesawat, Kereta: jangan pernah dipaksa menempel tanah; lindungi dari void saja
+        // Perahu, Heli, Pesawat, Kereta: jangan pernah dipaksa menempel tanah; lindungi dari void
     if (apakahKendaraanNonTanahKamui(kind))
     {
         holdAtom.store(false);
+
+        // Deteksi status terbang (Air-Phasing penuh) khusus Heli & Plane tanpa offset memori
+        if (!isTrailer && (kind == KVK_HELI || kind == KVK_PLANE))
+        {
+            if (gKamuiPrevVehPosValid && (sekarang - gKamuiPrevVehPosTime) > 0.005)
+            {
+                float dx = pos.x - gKamuiPrevVehPos.x;
+                float dy = pos.y - gKamuiPrevVehPos.y;
+                float dz = pos.z - gKamuiPrevVehPos.z;
+                float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                float dt = static_cast<float>(sekarang - gKamuiPrevVehPosTime);
+                if (dist < 40.0f && dt < 0.5f)
+                    gKamuiVehEstSpeed = dist / dt;
+            }
+            gKamuiPrevVehPos      = pos;
+            gKamuiPrevVehPosTime  = sekarang;
+            gKamuiPrevVehPosValid = true;
+
+            // Saat terbang cepat/bergerak: aktifkan Air-Phasing penuh (atap, pohon datar, billboard, aspal ikut tembus)
+            bool bergerakCepat = (gKamuiVehEstSpeed >= kKamuiAirMoveSpeedMin);
+            if (bergerakCepat) gKamuiVehLastMoveTime = sekarang;
+
+            bool airAktif = bergerakCepat || ((sekarang - gKamuiVehLastMoveTime) < kKamuiAirHoldAfterMove);
+            // Bila belum bergerak namun sudah jauh di atas groundZ saat awal ON, anggap sedang terbang
+            if (!airAktif && gFnFindGroundZ2D != nullptr)
+            {
+                float gz2 = gFnFindGroundZ2D(pos.x, pos.y);
+                if (std::isfinite(gz2) && gz2 > kKamuiVoidMinZ &&
+                    pos.z > gz2 + bottomOffAtom.load() + kKamuiAirGroundClearMin)
+                {
+                    airAktif = true;
+                }
+            }
+            bool prevAir = gKamuiAirPhasingOn.exchange(airAktif);
+            if (prevAir != airAktif || (logDiag && (sekarang - gKamuiLastAirDiagLog >= 2.0)))
+            {
+                gKamuiLastAirDiagLog = sekarang;
+                char aBuf[160];
+                std::snprintf(aBuf, sizeof(aBuf),
+                    "KAMUI_AIR_MODE [%s] airPhasing=%d spd=%.1f z=%.2f",
+                    namaJenisKendaraanKamui(kind), airAktif ? 1 : 0, gKamuiVehEstSpeed, pos.z);
+                tulisLogTombol(aBuf);
+            }
+        }
+
         if (pos.z < kKamuiVoidMinZ)
         {
             float safeZ = kKamuiVoidMinZ + 2.5f;
@@ -3549,7 +3725,16 @@ static bool harusAbaikanKolisiKamui(void* thisPhys, void* otherEnt, const void* 
     bool targetIsThis = isVehCase ? thisIsVeh : thisIsCj;
     void* targetEnt   = targetIsThis ? thisPhys : otherEnt;
     void* lawan       = targetIsThis ? otherEnt : thisPhys;
-
+   
+ // KAMUI v5: Heli & Plane saat terbang abaikan 100% kolisi gedung/atap/pohon/billboard/aspal
+    if (isVehCase && apakahAirVehAktifKamui(targetEnt))
+    {
+        if ((targetIsThis && thisGraceTrk) || (!targetIsThis && otherGraceTrk))
+            catatOverlapVehGrace(targetEnt);
+        catatKamuiV3Hit("AirColSkip");
+        return true;
+    }
+    
     if (apakahKendaraanKamui(lawan) || apakahPedKamui(lawan))
     {
         if (isVehCase && ((targetIsThis && thisGraceTrk) || (!targetIsThis && otherGraceTrk)))
@@ -3569,11 +3754,14 @@ static bool harusAbaikanKolisiKamui(void* thisPhys, void* otherEnt, const void* 
 
     if (isVehCase)
     {
-        const CVector& vPos = targetIsThis ? thisVehPos : otherVehPos;
+        CVector livePos = { 0.0f, 0.0f, 0.0f };
+        const CVector& refPos = bacaPosisiEntityAman(targetEnt, &livePos)
+            ? livePos
+            : (targetIsThis ? thisVehPos : otherVehPos);
         float vOff = targetIsThis ? thisVehOff : otherVehOff;
-        if (!apakahKoordValidKamui(vPos)) return false;
+        if (!apakahKoordValidKamui(refPos)) return false;
 
-        bool abaikan = !apakahKontakLantaiKendaraan(cp, vPos, vOff, targetIsThis);
+        bool abaikan = !apakahKontakLantaiKendaraan(cp, refPos, vOff, targetIsThis);
         if (abaikan && ((targetIsThis && thisGraceTrk) || (!targetIsThis && otherGraceTrk)))
             catatOverlapVehGrace(targetEnt);
         return abaikan;
@@ -3744,6 +3932,15 @@ static int tanganiEntityProcessCol(FnEntityProcessCollision origFn, void* self, 
             void* targetEnt   = targetIsSelf ? self : other;
             void* lawan       = targetIsSelf ? other : self;
 
+            // KAMUI v5: Heli & Plane saat air-phasing tidak memproses kolisi sama sekali (atap/pohon/tanah ikut tembus)
+            if (isVehCase && apakahAirVehAktifKamui(targetEnt))
+            {
+                if ((targetIsSelf && selfGraceTrk) || (!targetIsSelf && otherGraceTrk))
+                    catatOverlapVehGrace(targetEnt);
+                catatKamuiV3Hit("AirColSkip");
+                return 0;
+            }
+            
             if (apakahPedKamui(lawan) || apakahKendaraanKamui(lawan))
             {
                 if (isVehCase && ((targetIsSelf && selfGraceTrk) || (!targetIsSelf && otherGraceTrk)))
@@ -3761,8 +3958,13 @@ static int tanganiEntityProcessCol(FnEntityProcessCollision origFn, void* self, 
             int count = origFn(self, other, colPoints);
             if (count <= 0 || colPoints == nullptr) return count;
 
+            CVector livePos = { 0.0f, 0.0f, 0.0f };
+            const CVector& vehRef = isVehCase
+                ? (bacaPosisiEntityAman(targetEnt, &livePos) ? livePos : (targetIsSelf ? selfVehPos : otherVehPos))
+                : selfVehPos;
+
             int kept = isVehCase
-                ? filterWallColPointsVeh(targetIsSelf ? selfVehPos : otherVehPos,
+                ? filterWallColPointsVeh(vehRef,
                                          targetIsSelf ? selfVehOff : otherVehOff,
                                          colPoints, count, targetIsSelf)
                 : filterWallColPoints(targetEnt, colPoints, count, targetIsSelf);
@@ -3831,7 +4033,122 @@ static int Hook_TrainProcessEntCol(void* self, void* other, CColPoint* cp)
     return tanganiEntityProcessCol(Orig_TrainProcessEntCol, self, other, cp);
 }
 
-// Scanner terfokus untuk simbol Kamui v3/v4 (termasuk kendaraan & Climb)
+// === KAMUI v5: Hook CPlane Damage, ReduceVehicleDamage, ControlColCheck, MovingCol, Explosion ===
+static void Hook_PlaneVehicleDamage(void* thisVeh, float intensity, std::uint16_t component,
+                                    void* damager, CVector* colCoors, CVector* colDir, int weaponType)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(thisVeh))
+    {
+        catatKamuiV3Hit("PlaneVehDmg");
+        return;
+    }
+    if (Orig_PlaneVehicleDamage != nullptr)
+        Orig_PlaneVehicleDamage(thisVeh, intensity, component, damager, colCoors, colDir, weaponType);
+}
+
+static void Hook_ReduceVehicleDamage(void* thisVeh, float* damage)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(thisVeh))
+    {
+        if (damage != nullptr) *damage = 0.0f;
+        catatKamuiV3Hit("ReduceVehDmg");
+        return;
+    }
+    if (Orig_ReduceVehicleDamage != nullptr)
+        Orig_ReduceVehicleDamage(thisVeh, damage);
+}
+
+static void Hook_AutoProcCtrlColCheck(void* thisVeh, bool applySpeed)
+{
+    if (apakahAirVehAktifKamui(thisVeh))
+    {
+        catatOverlapVehGrace(thisVeh);
+        catatKamuiV3Hit("CtrlColCheck");
+        return;
+    }
+    if (Orig_AutoProcCtrlColCheck != nullptr)
+        Orig_AutoProcCtrlColCheck(thisVeh, applySpeed);
+}
+
+static void Hook_VehProcCtrlColCheck(void* thisVeh, bool applySpeed)
+{
+    if (apakahAirVehAktifKamui(thisVeh))
+    {
+        catatOverlapVehGrace(thisVeh);
+        catatKamuiV3Hit("CtrlColCheck");
+        return;
+    }
+    if (Orig_VehProcCtrlColCheck != nullptr)
+        Orig_VehProcCtrlColCheck(thisVeh, applySpeed);
+}
+
+static void Hook_BikeProcCtrlColCheck(void* thisVeh, bool applySpeed)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(thisVeh) && !apakahAirVehAktifKamui(thisVeh))
+    {
+        // Untuk motor/darat tetap diteruskan bila tidak air-phasing agar roda & lantai tetap normal
+        if (Orig_BikeProcCtrlColCheck != nullptr)
+            Orig_BikeProcCtrlColCheck(thisVeh, applySpeed);
+        return;
+    }
+    if (Orig_BikeProcCtrlColCheck != nullptr)
+        Orig_BikeProcCtrlColCheck(thisVeh, applySpeed);
+}
+
+static void Hook_AutoUpdateMovingCol(void* thisVeh, float angle)
+{
+    if (apakahAirVehAktifKamui(thisVeh))
+    {
+        catatOverlapVehGrace(thisVeh);
+        catatKamuiV3Hit("UpdMovCol");
+        return;
+    }
+    if (Orig_AutoUpdateMovingCol != nullptr)
+        Orig_AutoUpdateMovingCol(thisVeh, angle);
+}
+
+static void Hook_VehAddMovingColSpeed(void* thisVeh, CVector* outSpeed)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(thisVeh))
+    {
+        catatKamuiV3Hit("AddMovColSpd");
+        return;
+    }
+    if (Orig_VehAddMovingColSpeed != nullptr)
+        Orig_VehAddMovingColSpeed(thisVeh, outSpeed);
+}
+
+static void Hook_AutoAddMovingColSpeed(void* thisVeh, CVector* outSpeed)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(thisVeh))
+    {
+        catatKamuiV3Hit("AddMovColSpd");
+        return;
+    }
+    if (Orig_AutoAddMovingColSpeed != nullptr)
+        Orig_AutoAddMovingColSpeed(thisVeh, outSpeed);
+}
+
+static bool Hook_AddExplosion(void* victim, void* creator, int explosionType,
+                              CVector pos, std::uint32_t time, std::uint8_t bMakeSound,
+                              float camShake, std::uint8_t bNoDamage)
+{
+    if (apakahKamuiAdaAktivitasHook())
+    {
+        void* activeVeh = gKamuiVehiclePtr.load();
+        bool kenaTarget = apakahTargetKamui(victim) ||
+                          (activeVeh != nullptr && (victim == activeVeh || creator == activeVeh));
+        if (kenaTarget)
+        {
+            catatKamuiV3Hit("AddExplosion");
+            return false;
+        }
+    }
+    return (Orig_AddExplosion != nullptr)
+        ? Orig_AddExplosion(victim, creator, explosionType, pos, time, bMakeSound, camShake, bNoDamage)
+        : false;
+}
+
 static int scanKamuiV3SymCallback(struct dl_phdr_info* info, size_t, void*)
 {
     if (info == nullptr || info->dlpi_name == nullptr) return 0;
@@ -3931,11 +4248,11 @@ static int scanKamuiV3SymCallback(struct dl_phdr_info* info, size_t, void*)
         "FightHitPed", "BeHitWhileBlocking", "CTaskSimpleBeHit",
         "DoBulletImpact", "FightStrike", "ProcessLineOfSight", "Climb",
         "CMonsterTruck", "CTrailer", "CQuadBike",
-        "CBoat", "CHeli", "CPlane", "CBmx", "CTrain"
+        "CBoat", "CHeli", "CPlane", "CBmx", "CTrain", "BlowUp", "ReduceVehicleDamage", "ProcessControlCollisionCheck", "UpdateMovingCollision", "AddMovingCollisionSpeed", "ProcessFlying"
     };
     const int kJumlahCari = static_cast<int>(sizeof(kCari) / sizeof(kCari[0]));
     int dicetak = 0;
-    for (std::uint32_t i = 0; i < jmlSym && dicetak < 180; ++i)
+    for (std::uint32_t i = 0; i < jmlSym && dicetak < 260; ++i)
     {
         std::uintptr_t entry = symtabAddr + static_cast<std::uintptr_t>(i) * sizeof(ElfW(Sym));
         if (!dalamRentang(entry, sizeof(ElfW(Sym)))) break;
@@ -4097,6 +4414,28 @@ static void pasangSemuaHookKamui(void* handle)
     pasangSatuHookKamui(handle, "KillPedWithCar",       sKillPedCar,  1, Hook_KillPedWithCar,             &Orig_KillPedWithCar);
     pasangSatuHookKamui(handle, "FightHitCar",          sFightHitCar, 1, Hook_FightHitCar,                &Orig_FightHitCar);
     pasangSatuHookKamui(handle, "DoBladeCollision",     sBladeCol,    1, Hook_DoBladeCollision,           &Orig_DoBladeCollision);
+
+      // Kamui v5: CPlane Damage + ReduceDamage + Air-Phasing Control Checks + MovingColSpeed + Explosion
+    const char* sPlaneDmg[]      = { "_ZN6CPlane13VehicleDamageEftP7CEntityP7CVectorS3_11eWeaponType" };
+    const char* sReduceVehDmg[]  = { "_ZN8CVehicle19ReduceVehicleDamageERf" };
+    const char* sAutoCtrlCol[]   = { "_ZN11CAutomobile28ProcessControlCollisionCheckEb" };
+    const char* sVehCtrlCol[]    = { "_ZN8CVehicle28ProcessControlCollisionCheckEb" };
+    const char* sBikeCtrlCol[]   = { "_ZN5CBike28ProcessControlCollisionCheckEb" };
+    const char* sAutoUpdMovCol[] = { "_ZN11CAutomobile21UpdateMovingCollisionEf" };
+    const char* sVehAddMovSpd[]  = { "_ZN8CVehicle23AddMovingCollisionSpeedER7CVector" };
+    const char* sAutoAddMovSpd[] = { "_ZN11CAutomobile23AddMovingCollisionSpeedER7CVector" };
+    const char* sAddExpl[]       = { "_ZN10CExplosion12AddExplosionEP7CEntityS1_14eExplosionType7CVectorjhfh" };
+
+    pasangSatuHookKamui(handle, "PlaneVehDamage",    sPlaneDmg,      1, Hook_PlaneVehicleDamage,    &Orig_PlaneVehicleDamage);
+    pasangSatuHookKamui(handle, "ReduceVehDamage",   sReduceVehDmg,  1, Hook_ReduceVehicleDamage,   &Orig_ReduceVehicleDamage);
+    pasangSatuHookKamui(handle, "AutoCtrlColCheck",  sAutoCtrlCol,   1, Hook_AutoProcCtrlColCheck,  &Orig_AutoProcCtrlColCheck);
+    pasangSatuHookKamui(handle, "VehCtrlColCheck",   sVehCtrlCol,    1, Hook_VehProcCtrlColCheck,   &Orig_VehProcCtrlColCheck);
+    pasangSatuHookKamui(handle, "BikeCtrlColCheck",  sBikeCtrlCol,   1, Hook_BikeProcCtrlColCheck,  &Orig_BikeProcCtrlColCheck);
+    pasangSatuHookKamui(handle, "AutoUpdMovCol",     sAutoUpdMovCol, 1, Hook_AutoUpdateMovingCol,   &Orig_AutoUpdateMovingCol);
+    pasangSatuHookKamui(handle, "VehAddMovColSpd",   sVehAddMovSpd,  1, Hook_VehAddMovingColSpeed,  &Orig_VehAddMovingColSpeed);
+    pasangSatuHookKamui(handle, "AutoAddMovColSpd",  sAutoAddMovSpd, 1, Hook_AutoAddMovingColSpeed, &Orig_AutoAddMovingColSpeed);
+    pasangSatuHookKamui(handle, "AddExplosion",      sAddExpl,       1, Hook_AddExplosion,          &Orig_AddExplosion);
+
     pasangSatuHookKamui(handle, "DoBulletImpact",       sBulletImp,   3, Hook_DoBulletImpact,             &Orig_DoBulletImpact);
     pasangSatuHookKamui(handle, "TaskBeHitProcPed",     sBeHit,       1, Hook_TaskBeHit_ProcessPed,       &Orig_TaskBeHit_ProcessPed);
     pasangSatuHookKamui(handle, "TaskBeHitMovProcPed",  sBeHitMoving, 1, Hook_TaskBeHitMoving_ProcessPed, &Orig_TaskBeHitMoving_ProcessPed);
@@ -5994,7 +6333,8 @@ static void probeBlokStreaming()
                                    gKamuiAdaGroundZ, gKamuiLastGroundZ,
                                    gKamuiVehCalibFromGround, gKamuiLastVehEmergencyTp,
                                    sekarang, false, true);
-
+                 cetakRingkasanKamuiV5(sekarang);
+                 
                 // Deteksi / pantau trailer atau mobil yang diderek
                 CVector vPos = { gKamuiVehPosX.load(), gKamuiVehPosY.load(), gKamuiVehPosZ.load() };
                 void* trlNow = cariTrailerTerhubungAman(vehNow, vPos, sekarang);
