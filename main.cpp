@@ -2446,7 +2446,7 @@ static void jagaBatasZKamui(void* cj, double sekarang)
     }
 }
 
-}
+
 
 // --- 2 Hook Kekebalan Satu Arah (Damage dari CJ ke Peds TETAP AKTIF 100%) ---
 static void Hook_GenerateDamageEvent(void* victim, void* creator, int weaponType,
@@ -4823,48 +4823,7 @@ static void probeBlokStreaming()
         }
     }
 
-    {
-        bool inVeh = (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(0, false) != nullptr);
-        gKamuiInVehicle.store(inVeh);
-        if (grace == 1)
-        {
-            gKamuiTransitionGrace.store(0);
-            gKamuiHoldGround.store(false);
-            gKamuiAdaGroundZ  = false;
-            gKamuiLastGroundZ = 0.0f;
-        }
-        else
-        {
-            gKamuiTransitionGrace.store(grace - 1);
-            if (!inVeh && cjKamui != nullptr)
-                jagaBatasZKamui(cjKamui);
-            else
-                gKamuiHoldGround.store(false);
-        }
-    }
-
-    {
-        void* cachedPlayer = gKamuiPlayerPtr.load();
-        if (!gKamui.aktif || cjKamui == nullptr || (cachedPlayer != nullptr && cjKamui != cachedPlayer))
-        {
-            SetKamuiState(false, nullptr, "KAMUI: FORCE OFF (player invalid/respawn)");
-        }
-        else
-        {
-            gKamuiPlayerPtr.store(cjKamui);
-            bool inVeh = (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(0, false) != nullptr);
-            gKamuiInVehicle.store(inVeh);
-            if (!inVeh)
-            {
-                jagaBatasZKamui(cjKamui);
-            }
-            else
-            {
-                gKamuiHoldGround.store(false);
-            }
-        }
-    }
-
+    
     prosesRantaiKaton(sekarang);
     prosesGelombangShinra(sekarang);
     prosesHapusAsapShinra(sekarang);
