@@ -1265,6 +1265,11 @@ static FnAddToMovingList   gFnAddToMovingList   = nullptr;
 static std::uintptr_t      gZtvTrain            = 0;
 static std::uintptr_t gZtvAutomobile = 0;
 static std::uintptr_t gZtvVehicle    = 0;
+using FnGetColModel = void* (*)(void*);
+static FnGetColModel  gFnGetColModel = nullptr;
+static std::uintptr_t gZtvMonster    = 0;
+static std::uintptr_t gZtvTrailer    = 0;
+static std::uintptr_t gZtvQuad       = 0;
 static std::uintptr_t gZtvPed        = 0;
 static std::uintptr_t gZtvPlayerPed  = 0;
 static std::uintptr_t gZtvObject     = 0;
@@ -1874,6 +1879,14 @@ static void muatSimbolJurus(void* handle)
     gZtvPed       = cariSimbolPilih(handle, "ZTV_CPed", sZtvPed, 1);
     gZtvPlayerPed = cariSimbolPilih(handle, "ZTV_CPlayerPed", sZtvPlayerPed, 1);
     gZtvObject    = cariSimbolPilih(handle, "ZTV_CObject", sZtvObj, 1);
+    const char* sGetColModel[] = { "_ZN7CEntity11GetColModelEv" };
+    const char* sZtvMonster[]  = { "_ZTV13CMonsterTruck" };
+    const char* sZtvTrailer[]  = { "_ZTV8CTrailer" };
+    const char* sZtvQuad[]     = { "_ZTV9CQuadBike" };
+    gFnGetColModel = reinterpret_cast<FnGetColModel>(cariSimbolPilih(handle, "GetColModel", sGetColModel, 1));
+    gZtvMonster    = cariSimbolPilih(handle, "ZTV_CMonsterTruck", sZtvMonster, 1);
+    gZtvTrailer    = cariSimbolPilih(handle, "ZTV_CTrailer", sZtvTrailer, 1);
+    gZtvQuad       = cariSimbolPilih(handle, "ZTV_CQuadBike", sZtvQuad, 1);
     
     dumpSimbolAnimGTASA();
 
@@ -1956,30 +1969,108 @@ static bool bacaMemAman(std::uintptr_t addr, void* outBuf, std::size_t len)
 } 
 
 // =======================================================
-// 5C. KAMUI OBITO v4 (ANTI-STUCK + ANTI-VOID + HARDENED FILTER)
+// 5C. KAMUI OBITO v4 (ON-FOOT + ALL VEHICLES + TRAILER)
 // =======================================================
-static constexpr float kKamuiPedCenterOffset = 1.0f;
-static constexpr float kKamuiRayUp           = 1.05f;  // tangkap tanjakan/tangga, aman di bawah plafon
-static constexpr float kKamuiStepUpMax       = 1.40f;  // izinkan naik gundukan/tanjakan, tetap tolak atap
-static constexpr float kKamuiSinkTolerance   = 0.16f;  // cegah micro-bounce
-static constexpr float kKamuiHardDropSnap    = 2.50f;  // hanya teleport darurat bila jatuh ekstrem
-static constexpr float kKamuiVoidMinZ        = -85.0f; // batas keras void bawah map GTA:SA
-static constexpr float kKamuiDropVoidMax     = 12.0f;  // tolak drop tajam ke void/plane bawah
-static constexpr float kKamuiFloorNormalMinZ = 0.72f;  // ~cos(44°): pangkal pohon/dinding miring tembus
-static constexpr float kKamuiPointMaxRelZ    = -0.45f; // hanya betis/kaki ke bawah yang dianggap lantai
-static constexpr bool  kKamuiSkipProcShift   = true;
-static constexpr double kKamuiEmergencyTpCd  = 0.25;   // jeda minimal antar teleport darurat (anti-stuck)
+static constexpr float  kKamuiPedCenterOffset    = 1.0f;
+static constexpr float  kKamuiRayUp              = 1.05f;  // tangkap tanjakan/tangga, aman di bawah plafon
+static constexpr float  kKamuiStepUpMax          = 1.40f;  // izinkan naik gundukan/tanjakan, tetap tolak atap
+static constexpr float  kKamuiSinkTolerance      = 0.16f;  // cegah micro-bounce (jalan kaki)
+static constexpr float  kKamuiHardDropSnap       = 2.50f;  // hanya teleport darurat bila jatuh ekstrem
+static constexpr float  kKamuiVoidMinZ           = -85.0f; // batas keras void bawah map GTA:SA
+static constexpr float  kKamuiDropVoidMax        = 12.0f;  // tolak drop tajam ke void/plane bawah
+static constexpr float  kKamuiFloorNormalMinZ    = 0.72f;  // ~cos(44°): pangkal pohon/dinding miring tembus
+static constexpr float  kKamuiPointMaxRelZ       = -0.45f; // hanya betis/kaki ke bawah yang dianggap lantai
+static constexpr bool   kKamuiSkipProcShift      = true;
+static constexpr double kKamuiEmergencyTpCd      = 0.25;   // jeda minimal antar teleport darurat (anti-stuck)
 
-static double gKamuiLastEmergencyTp = -100.0;
-static double gKamuiLastDiagLog     = -100.0;
+// Konstanta khusus kendaraan (darat, laut, udara, rel, trailer)
+static constexpr float  kKamuiVehRayUp           = 1.05f;  // tetap di bawah atap terowongan
+static constexpr float  kKamuiVehStepUpMax       = 2.20f;  // ramah tanjakan/ramp curam saat ngebut
+static constexpr float  kKamuiVehSinkTolerance   = 0.28f;  // beri ruang ayunan suspensi roda normal
+static constexpr float  kKamuiVehHardDropSnap    = 3.50f;  // ambang teleport darurat kendaraan
+static constexpr float  kKamuiVehFloorBand       = 0.36f;  // toleransi titik aspal di atas dasar bodi/roda
+static constexpr int    kKamuiPedGraceFrames     = 10;
+static constexpr int    kKamuiVehGraceBase       = 45;     // grace awal saat KMU OFF di kendaraan
+static constexpr int    kKamuiVehGraceHoldMin    = 15;     // tahan grace minimal bila masih overlap objek
+static constexpr int    kKamuiVehGraceQuietDone  = 18;     // selesai lebih cepat bila sudah bersih di jalan
+static constexpr int    kKamuiVehGraceMaxFrames  = 180;    // batas aman agar tidak nyangkut ghost selamanya
+static constexpr int    kKamuiExitVehGraceFrames = 45;     // perlindungan mobil saat CJ turun di dekat tembok
+static constexpr double kKamuiTrlScanInterval    = 0.25;
 
+enum KamuiVehKind : int
+{
+    KVK_NONE    = 0,
+    KVK_AUTO    = 1,
+    KVK_BIKE    = 2,
+    KVK_BMX     = 3,
+    KVK_MONSTER = 4,
+    KVK_TRAILER = 5,
+    KVK_QUAD    = 6,
+    KVK_BOAT    = 7,
+    KVK_HELI    = 8,
+    KVK_PLANE   = 9,
+    KVK_TRAIN   = 10
+};
+
+static double gKamuiLastEmergencyTp    = -100.0;
+static double gKamuiLastVehEmergencyTp = -100.0;
+static double gKamuiLastTrlEmergencyTp = -100.0;
+static double gKamuiLastDiagLog        = -100.0;
+static double gKamuiLastVehDiagLog     = -100.0;
+static double gKamuiLastGraceLog       = -100.0;
+static double gKamuiLastTrlScan        = -100.0;
+
+// State atomik lock-free (C++11 safe, tanpa std::atomic<CVector>)
 static std::atomic<void*> gKamuiPlayerPtr(nullptr);
+static std::atomic<void*> gKamuiVehiclePtr(nullptr);
+static std::atomic<void*> gKamuiTrailerPtr(nullptr);
+static std::atomic<void*> gKamuiExitVehPtr(nullptr);
+static std::atomic<void*> gKamuiExitTrlPtr(nullptr);
+
 static std::atomic<bool>  gKamuiInVehicle(false);
 static std::atomic<bool>  gKamuiHoldGround(false);
+static std::atomic<bool>  gKamuiTrlHoldGround(false);
+static std::atomic<bool>  gKamuiExitVehHoldGround(false);
+static std::atomic<bool>  gKamuiExitTrlHoldGround(false);
+
+static std::atomic<int>   gKamuiVehKind(KVK_NONE);
+static std::atomic<int>   gKamuiTrlKind(KVK_NONE);
+static std::atomic<int>   gKamuiExitVehKind(KVK_NONE);
+static std::atomic<int>   gKamuiExitTrlKind(KVK_NONE);
+
+static std::atomic<float> gKamuiVehBottomOff(1.00f);
+static std::atomic<float> gKamuiTrlBottomOff(1.30f);
+static std::atomic<float> gKamuiExitVehBottomOff(1.00f);
+static std::atomic<float> gKamuiExitTrlBottomOff(1.30f);
+
+static std::atomic<float> gKamuiVehPosX(0.0f), gKamuiVehPosY(0.0f), gKamuiVehPosZ(0.0f);
+static std::atomic<float> gKamuiTrlPosX(0.0f), gKamuiTrlPosY(0.0f), gKamuiTrlPosZ(0.0f);
+static std::atomic<float> gKamuiExitVehPosX(0.0f), gKamuiExitVehPosY(0.0f), gKamuiExitVehPosZ(0.0f);
+static std::atomic<float> gKamuiExitTrlPosX(0.0f), gKamuiExitTrlPosY(0.0f), gKamuiExitTrlPosZ(0.0f);
+
 static std::atomic<int>   gKamuiTransitionGrace(0);
+static std::atomic<int>   gKamuiExitVehGrace(0);
+static std::atomic<int>   gKamuiFrameCounter(0);
+static std::atomic<int>   gKamuiLastOverlapFrame(-100);
 static std::atomic<int>   gKamuiV3HitLogCount(0);
-static bool               gKamuiAdaGroundZ  = false;
-static float              gKamuiLastGroundZ = 0.0f;
+
+// State khusus main game thread
+static int   gKamuiVehGraceElapsed      = 0;
+static int   gKamuiVehQuietFrames       = 0;
+static bool  gKamuiAdaGroundZ           = false;
+static float gKamuiLastGroundZ          = 0.0f;
+static bool  gKamuiVehCalibFromGround   = false;
+static bool  gKamuiTrlAdaGroundZ        = false;
+static float gKamuiTrlLastGroundZ       = 0.0f;
+static bool  gKamuiTrlCalibFromGround   = false;
+static bool  gKamuiExitVehAdaGroundZ    = false;
+static float gKamuiExitVehLastGroundZ   = 0.0f;
+static bool  gKamuiExitTrlAdaGroundZ    = false;
+static float gKamuiExitTrlLastGroundZ   = 0.0f;
+static bool  gKamuiExitVehCalibFromGround = true;
+static bool  gKamuiExitTrlCalibFromGround = true;
+static int   gKamuiOffTrailerCache      = -1;
+static int   gKamuiOffTractorCache      = -1;
 
 // CColPoint tanpa pointer: ukuran identik 0x2C (44 byte) pada ARM64
 struct CColPoint
@@ -1999,6 +2090,13 @@ struct CColPoint
 };
 static_assert(sizeof(CColPoint) == 0x2C, "Ukuran CColPoint harus 0x2C byte");
 
+struct KamuiColBox
+{
+    CVector m_vecMin;
+    CVector m_vecMax;
+};
+static_assert(sizeof(KamuiColBox) == 0x18, "Ukuran KamuiColBox harus 0x18 byte");
+
 using FnCanPhysicalBeDamaged      = bool (*)(void*, int, std::uint8_t*);
 using FnProcessCollisionSector    = bool (*)(void*, int, int);
 using FnProcessShiftSector        = bool (*)(void*, int, int);
@@ -2013,6 +2111,15 @@ using FnDoBulletImpact            = void (*)(void*, void*, void*, CVector*, CVec
 using FnTaskSimpleProcessPed      = bool (*)(void*, void*);
 using FnFightHitPed               = bool (*)(void*, void*, void*, void*, void*, short);
 using FnBeHitWhileBlocking        = bool (*)(void*, void*, void*, int, int);
+
+// Kamui v4 Kendaraan: Anti-Damage, Anti-KnockOff, Anti-KillPed, Anti-Blade, Anti-PunchCar
+using FnCanVehicleBeDamaged       = bool (*)(void*, void*, int, std::uint8_t*);
+using FnVehicleInflictDamage      = void (*)(void*, void*, int, float, CVector);
+using FnVehicleDamage             = void (*)(void*, float, std::uint16_t, void*, CVector*, CVector*, int);
+using FnDamageKnockOffRider       = bool (*)(void*, float, std::uint16_t, void*, CVector*, CVector*);
+using FnKillPedWithCar            = void (*)(void*, void*, float, bool);
+using FnFightHitCar               = bool (*)(void*, void*, void*, void*, void*, short, std::uint8_t);
+using FnDoBladeCollision          = void (*)(void*, CVector, void*, short, float, float);
 
 static FnGenerateDamageEvent       Orig_GenerateDamageEvent       = nullptr;
 static FnCanPhysicalBeDamaged      Orig_CanPhysicalBeDamaged      = nullptr;
@@ -2030,11 +2137,27 @@ static FnEntityProcessCollision    Orig_BikeProcessEntCol         = nullptr;
 static FnEntityProcessCollision    Orig_MonsterProcessEntCol      = nullptr;
 static FnEntityProcessCollision    Orig_TrailerProcessEntCol      = nullptr;
 static FnEntityProcessCollision    Orig_VehProcessEntCol          = nullptr;
+static FnEntityProcessCollision    Orig_BoatProcessEntCol         = nullptr;
+static FnEntityProcessCollision    Orig_HeliProcessEntCol         = nullptr;
+static FnEntityProcessCollision    Orig_PlaneProcessEntCol        = nullptr;
+static FnEntityProcessCollision    Orig_BmxProcessEntCol          = nullptr;
+static FnEntityProcessCollision    Orig_QuadProcessEntCol         = nullptr;
+static FnEntityProcessCollision    Orig_TrainProcessEntCol        = nullptr;
 static FnDoBulletImpact            Orig_DoBulletImpact            = nullptr;
 static FnTaskSimpleProcessPed      Orig_TaskBeHit_ProcessPed      = nullptr;
 static FnTaskSimpleProcessPed      Orig_TaskBeHitMoving_ProcessPed = nullptr;
 static FnFightHitPed               Orig_FightHitPed               = nullptr;
 static FnBeHitWhileBlocking        Orig_BeHitWhileBlocking        = nullptr;
+
+static FnCanVehicleBeDamaged       Orig_CanVehicleBeDamaged       = nullptr;
+static FnVehicleInflictDamage      Orig_VehicleInflictDamage      = nullptr;
+static FnVehicleDamage             Orig_AutoVehicleDamage         = nullptr;
+static FnVehicleDamage             Orig_BikeVehicleDamage         = nullptr;
+static FnVehicleDamage             Orig_VehVehicleDamage          = nullptr;
+static FnDamageKnockOffRider       Orig_DamageKnockOffRider       = nullptr;
+static FnKillPedWithCar            Orig_KillPedWithCar            = nullptr;
+static FnFightHitCar               Orig_FightHitCar               = nullptr;
+static FnDoBladeCollision          Orig_DoBladeCollision          = nullptr;
 
 using FnApplyFrictionEnt     = bool (*)(void*, float, void*);
 using FnApplyFrictionPhys    = bool (*)(void*, void*, float, void*);
@@ -2051,6 +2174,10 @@ static FnProcessShift         Orig_ProcessShift         = nullptr;
 static FnPosPedOutOfColVeh    Orig_PosPedOutOfColVeh    = nullptr;
 static FnTaskSimpleProcessPed Orig_TaskFall_ProcessPed  = nullptr;
 
+static inline std::uintptr_t stripTbiPtr(std::uintptr_t p)
+{
+    return p & 0x00FFFFFFFFFFFFFFULL;
+}
 
 static inline void* ambilCJAktifKamui()
 {
@@ -2063,13 +2190,95 @@ static inline bool apakahKamuiPhasingAktif()
     return gKamuiActive.load() || (gKamuiTransitionGrace.load() > 0);
 }
 
+static inline bool apakahKamuiAdaAktivitasHook()
+{
+    return gKamuiActive.load() ||
+           (gKamuiTransitionGrace.load() > 0) ||
+           (gKamuiExitVehGrace.load() > 0);
+}
+
+static inline bool apakahTargetCJ(void* ent)
+{
+    return ent != nullptr && apakahKamuiPhasingAktif() && ent == ambilCJAktifKamui();
+}
+
+static inline bool apakahTargetVehAktif(void* ent)
+{
+    if (ent == nullptr) return false;
+    if (apakahKamuiPhasingAktif())
+    {
+        if (ent == gKamuiVehiclePtr.load() || ent == gKamuiTrailerPtr.load())
+            return true;
+    }
+    if (gKamuiExitVehGrace.load() > 0)
+    {
+        if (ent == gKamuiExitVehPtr.load() || ent == gKamuiExitTrlPtr.load())
+            return true;
+    }
+    return false;
+}
+
+static inline bool apakahTargetKamui(void* ent)
+{
+    return apakahTargetCJ(ent) || apakahTargetVehAktif(ent);
+}
+
+static inline bool ambilInfoVehTarget(void* ent, CVector* outPos, float* outBottomOff, bool* outIsActiveGraceTracked)
+{
+    if (ent == nullptr) return false;
+    if (apakahKamuiPhasingAktif())
+    {
+        if (ent == gKamuiVehiclePtr.load())
+        {
+            if (outPos != nullptr) *outPos = { gKamuiVehPosX.load(), gKamuiVehPosY.load(), gKamuiVehPosZ.load() };
+            if (outBottomOff != nullptr) *outBottomOff = gKamuiVehBottomOff.load();
+            if (outIsActiveGraceTracked != nullptr) *outIsActiveGraceTracked = true;
+            return true;
+        }
+        if (ent == gKamuiTrailerPtr.load())
+        {
+            if (outPos != nullptr) *outPos = { gKamuiTrlPosX.load(), gKamuiTrlPosY.load(), gKamuiTrlPosZ.load() };
+            if (outBottomOff != nullptr) *outBottomOff = gKamuiTrlBottomOff.load();
+            if (outIsActiveGraceTracked != nullptr) *outIsActiveGraceTracked = true;
+            return true;
+        }
+    }
+    if (gKamuiExitVehGrace.load() > 0)
+    {
+        if (ent == gKamuiExitVehPtr.load())
+        {
+            if (outPos != nullptr) *outPos = { gKamuiExitVehPosX.load(), gKamuiExitVehPosY.load(), gKamuiExitVehPosZ.load() };
+            if (outBottomOff != nullptr) *outBottomOff = gKamuiExitVehBottomOff.load();
+            if (outIsActiveGraceTracked != nullptr) *outIsActiveGraceTracked = false;
+            return true;
+        }
+        if (ent == gKamuiExitTrlPtr.load())
+        {
+            if (outPos != nullptr) *outPos = { gKamuiExitTrlPosX.load(), gKamuiExitTrlPosY.load(), gKamuiExitTrlPosZ.load() };
+            if (outBottomOff != nullptr) *outBottomOff = gKamuiExitTrlBottomOff.load();
+            if (outIsActiveGraceTracked != nullptr) *outIsActiveGraceTracked = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline void catatOverlapVehGrace(void* targetVeh)
+{
+    if (gKamuiTransitionGrace.load() > 0 && targetVeh != nullptr &&
+        (targetVeh == gKamuiVehiclePtr.load() || targetVeh == gKamuiTrailerPtr.load()))
+    {
+        gKamuiLastOverlapFrame.store(gKamuiFrameCounter.load());
+    }
+}
+
 static void catatKamuiV3Hit(const char* label)
 {
     int n = gKamuiV3HitLogCount.fetch_add(1);
-    if (n < 40)
+    if (n < 60)
     {
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "KAMUI_V3_HIT [%s] #%d", label, n + 1);
+        std::snprintf(buf, sizeof(buf), "KAMUI_HIT [%s] #%d", label, n + 1);
         tulisLogTombol(buf);
     }
 }
@@ -2078,7 +2287,7 @@ static inline bool apakahVtableCepat(void* ent, std::uintptr_t ztvBase)
 {
     if (ent == nullptr || ztvBase == 0) return false;
     std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(ent);
-    if ((addr & 7u) != 0 || (addr & 0x00FFFFFFFFFFFFFFULL) <= 0x10000ULL) return false;
+    if ((addr & 7u) != 0 || stripTbiPtr(addr) <= 0x10000ULL) return false;
     std::uintptr_t vptr = *reinterpret_cast<const std::uintptr_t*>(ent);
     return (vptr > ztvBase && vptr <= ztvBase + 0x40);
 }
@@ -2096,6 +2305,9 @@ static bool apakahKendaraanKamui(void* ent)
     if (ent == nullptr) return false;
     return apakahVtableCepat(ent, gZtvAutomobile) ||
            apakahVtableCepat(ent, gZtvVehicle) ||
+           apakahVtableCepat(ent, gZtvMonster) ||
+           apakahVtableCepat(ent, gZtvTrailer) ||
+           apakahVtableCepat(ent, gZtvQuad) ||
            apakahVtableCepat(ent, gZtvBike) ||
            apakahVtableCepat(ent, gZtvBmx) ||
            apakahVtableCepat(ent, gZtvBoat) ||
@@ -2112,7 +2324,8 @@ static bool apakahKendaraanKamuiAman(void* ent)
     auto cek = [vptr](std::uintptr_t ztvBase) -> bool {
         return (ztvBase != 0 && vptr > ztvBase && vptr <= ztvBase + 0x40);
     };
-    return cek(gZtvAutomobile) || cek(gZtvVehicle) || cek(gZtvBike) || cek(gZtvBmx) ||
+    return cek(gZtvAutomobile) || cek(gZtvVehicle) || cek(gZtvMonster) ||
+           cek(gZtvTrailer) || cek(gZtvQuad) || cek(gZtvBike) || cek(gZtvBmx) ||
            cek(gZtvBoat) || cek(gZtvHeli) || cek(gZtvPlane) || cek(gZtvTrain);
 }
 
@@ -2128,23 +2341,149 @@ static bool apakahObjekKamui(void* ent)
     return apakahVtableCepat(ent, gZtvObject);
 }
 
-// Menulis Z langsung ke m_placement / m_matrix hanya bila cocok dengan FindPlayerCoors(0)
-static bool tulisPosisiZCJAman(void* cj, const CVector& posRef, float targetZ)
+static int klasifikasiKendaraanKamui(void* ent)
 {
-    if (cj == nullptr) return false;
-    std::uintptr_t cjAddr = reinterpret_cast<std::uintptr_t>(cj);
+    if (ent == nullptr) return KVK_NONE;
+    std::uintptr_t vptr = 0;
+    if (!bacaMemAman(reinterpret_cast<std::uintptr_t>(ent), &vptr, sizeof(vptr))) return KVK_AUTO;
+    auto cek = [vptr](std::uintptr_t ztvBase) -> bool {
+        return (ztvBase != 0 && vptr > ztvBase && vptr <= ztvBase + 0x40);
+    };
+    // Urutan: kelas paling spesifik terlebih dahulu
+    if (cek(gZtvTrailer))    return KVK_TRAILER;
+    if (cek(gZtvMonster))    return KVK_MONSTER;
+    if (cek(gZtvQuad))       return KVK_QUAD;
+    if (cek(gZtvBmx))        return KVK_BMX;
+    if (cek(gZtvBike))       return KVK_BIKE;
+    if (cek(gZtvBoat))       return KVK_BOAT;
+    if (cek(gZtvHeli))       return KVK_HELI;
+    if (cek(gZtvPlane))      return KVK_PLANE;
+    if (cek(gZtvTrain))      return KVK_TRAIN;
+    if (cek(gZtvAutomobile)) return KVK_AUTO;
+    if (cek(gZtvVehicle))    return KVK_AUTO;
+    return KVK_AUTO;
+}
 
-    auto dekat = [](const CVector& a, const CVector& b) -> bool {
-        return std::fabs(a.x - b.x) < 0.15f &&
-               std::fabs(a.y - b.y) < 0.15f &&
-               std::fabs(a.z - b.z) < 0.15f;
+static const char* namaJenisKendaraanKamui(int kind)
+{
+    switch (kind)
+    {
+        case KVK_AUTO:    return "Auto";
+        case KVK_BIKE:    return "Bike";
+        case KVK_BMX:     return "BMX";
+        case KVK_MONSTER: return "Monster";
+        case KVK_TRAILER: return "Trailer";
+        case KVK_QUAD:    return "Quad";
+        case KVK_BOAT:    return "Boat";
+        case KVK_HELI:    return "Heli";
+        case KVK_PLANE:   return "Plane";
+        case KVK_TRAIN:   return "Train";
+        default:          return "None";
+    }
+}
+
+static inline bool apakahKendaraanNonTanahKamui(int kind)
+{
+    return (kind == KVK_BOAT || kind == KVK_HELI || kind == KVK_PLANE || kind == KVK_TRAIN);
+}
+
+static void batasOffsetKendaraan(int kind, float* outDef, float* outMin, float* outMax)
+{
+    float d = 1.00f, mn = 0.45f, mx = 1.90f;
+    switch (kind)
+    {
+        case KVK_BMX:     d = 0.80f; mn = 0.45f; mx = 1.35f; break;
+        case KVK_BIKE:    d = 0.85f; mn = 0.45f; mx = 1.45f; break;
+        case KVK_QUAD:    d = 0.90f; mn = 0.45f; mx = 1.55f; break;
+        case KVK_MONSTER: d = 1.65f; mn = 0.90f; mx = 3.10f; break;
+        case KVK_TRAILER: d = 1.30f; mn = 0.55f; mx = 2.70f; break;
+        case KVK_BOAT:    d = 1.15f; mn = 0.50f; mx = 3.00f; break;
+        case KVK_HELI:    d = 1.35f; mn = 0.55f; mx = 3.20f; break;
+        case KVK_PLANE:   d = 1.50f; mn = 0.60f; mx = 3.60f; break;
+        case KVK_TRAIN:   d = 1.60f; mn = 0.70f; mx = 3.50f; break;
+        default:          d = 1.00f; mn = 0.45f; mx = 2.10f; break;
+    }
+    if (outDef != nullptr) *outDef = d;
+    if (outMin != nullptr) *outMin = mn;
+    if (outMax != nullptr) *outMax = mx;
+}
+
+static bool apakahKoordValidKamui(const CVector& p)
+{
+    return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) &&
+           std::fabs(p.x) < 12000.0f && std::fabs(p.y) < 12000.0f && std::fabs(p.z) < 6000.0f;
+}
+
+static bool bacaPosisiEntityAman(void* ent, CVector* outPos)
+{
+    if (ent == nullptr || outPos == nullptr) return false;
+    std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(ent);
+
+    CVector bc = { 0.0f, 0.0f, 0.0f };
+    bool punyaBc = false;
+    if (gFnGetBoundCentre != nullptr)
+    {
+        gFnGetBoundCentre(ent, &bc);
+        if (apakahKoordValidKamui(bc)) punyaBc = true;
+    }
+
+    auto cocokBc = [&](const CVector& p) -> bool {
+        if (!punyaBc) return true;
+        float dx = p.x - bc.x;
+        float dy = p.y - bc.y;
+        float dz = p.z - bc.z;
+        return (dx * dx + dy * dy + dz * dz) < (16.0f * 16.0f);
+    };
+
+    std::uintptr_t matRaw = 0;
+    if (bacaMemAman(addr + 0x18, &matRaw, sizeof(matRaw)))
+    {
+        std::uintptr_t cleanMat = stripTbiPtr(matRaw);
+        if (cleanMat > 0x10000ULL && (cleanMat & 7u) == 0)
+        {
+            CVector matPos = { 0.0f, 0.0f, 0.0f };
+            if (bacaMemAman(cleanMat + 0x30, &matPos, sizeof(matPos)) &&
+                apakahKoordValidKamui(matPos) && cocokBc(matPos))
+            {
+                *outPos = matPos;
+                return true;
+            }
+        }
+    }
+
+    CVector plcPos = { 0.0f, 0.0f, 0.0f };
+    if (bacaMemAman(addr + 0x08, &plcPos, sizeof(plcPos)) &&
+        apakahKoordValidKamui(plcPos) && cocokBc(plcPos))
+    {
+        *outPos = plcPos;
+        return true;
+    }
+
+    if (punyaBc)
+    {
+        *outPos = bc;
+        return true;
+    }
+    return false;
+}
+
+// Menulis Z langsung ke m_matrix / m_placement hanya bila cocok dengan posisi referensi
+static bool tulisPosisiZEntityAman(void* ent, const CVector& posRef, float targetZ, float tol = 0.20f)
+{
+    if (ent == nullptr || !std::isfinite(targetZ)) return false;
+    std::uintptr_t entAddr = reinterpret_cast<std::uintptr_t>(ent);
+
+    auto dekat = [tol](const CVector& a, const CVector& b) -> bool {
+        return std::fabs(a.x - b.x) < tol &&
+               std::fabs(a.y - b.y) < tol &&
+               std::fabs(a.z - b.z) < tol;
     };
 
     bool updated = false;
     std::uintptr_t matRaw = 0;
-    if (bacaMemAman(cjAddr + 0x18, &matRaw, sizeof(matRaw)))
+    if (bacaMemAman(entAddr + 0x18, &matRaw, sizeof(matRaw)))
     {
-        std::uintptr_t cleanMat = matRaw & 0x00FFFFFFFFFFFFFFULL;
+        std::uintptr_t cleanMat = stripTbiPtr(matRaw);
         if (cleanMat > 0x10000ULL && (cleanMat & 7u) == 0)
         {
             CVector matPos = { 0.0f, 0.0f, 0.0f };
@@ -2157,13 +2496,152 @@ static bool tulisPosisiZCJAman(void* cj, const CVector& posRef, float targetZ)
     }
 
     CVector plcPos = { 0.0f, 0.0f, 0.0f };
-    if (bacaMemAman(cjAddr + 0x08, &plcPos, sizeof(plcPos)) && dekat(plcPos, posRef))
+    if (bacaMemAman(entAddr + 0x08, &plcPos, sizeof(plcPos)) && dekat(plcPos, posRef))
     {
-        *reinterpret_cast<float*>(cjAddr + 0x10) = targetZ;
+        *reinterpret_cast<float*>(entAddr + 0x10) = targetZ;
         updated = true;
     }
 
     return updated;
+}
+
+static bool tulisPosisiZCJAman(void* cj, const CVector& posRef, float targetZ)
+{
+    return tulisPosisiZEntityAman(cj, posRef, targetZ, 0.15f);
+}
+
+static float hitungBottomOffsetKendaraan(void* veh, int kind, bool* outFromColModel = nullptr)
+{
+    float defOff = 1.00f, minOff = 0.45f, maxOff = 2.10f;
+    batasOffsetKendaraan(kind, &defOff, &minOff, &maxOff);
+    if (outFromColModel != nullptr) *outFromColModel = false;
+
+    if (veh == nullptr || gFnGetColModel == nullptr) return defOff;
+
+    void* colModel = gFnGetColModel(veh);
+    std::uintptr_t cmAddr = stripTbiPtr(reinterpret_cast<std::uintptr_t>(colModel));
+    if (cmAddr <= 0x10000ULL || (cmAddr & 7u) != 0) return defOff;
+
+    KamuiColBox box = {};
+    if (!bacaMemAman(cmAddr, &box, sizeof(box))) return defOff;
+
+    bool valid =
+        std::isfinite(box.m_vecMin.x) && std::isfinite(box.m_vecMin.y) && std::isfinite(box.m_vecMin.z) &&
+        std::isfinite(box.m_vecMax.x) && std::isfinite(box.m_vecMax.y) && std::isfinite(box.m_vecMax.z) &&
+        box.m_vecMax.x > box.m_vecMin.x &&
+        box.m_vecMax.y > box.m_vecMin.y &&
+        box.m_vecMax.z > box.m_vecMin.z &&
+        (box.m_vecMax.x - box.m_vecMin.x) < 16.0f &&
+        (box.m_vecMax.y - box.m_vecMin.y) < 32.0f &&
+        box.m_vecMin.z < -0.15f && box.m_vecMin.z > -5.5f &&
+        box.m_vecMax.z > 0.15f  && box.m_vecMax.z < 9.0f;
+
+    if (!valid) return defOff;
+
+    if (outFromColModel != nullptr) *outFromColModel = true;
+    return batasiFloat(-box.m_vecMin.z, minOff, maxOff);
+}
+
+static bool cekPasanganPointerTrailer(void* veh, void* cand, int offTrailer, int offTractor)
+{
+    if (veh == nullptr || cand == nullptr || veh == cand) return false;
+    if (offTrailer < 0 || offTractor < 0 || offTrailer == offTractor) return false;
+
+    std::uintptr_t pTrl = 0, pTrac = 0;
+    if (!bacaMemAman(reinterpret_cast<std::uintptr_t>(veh) + static_cast<std::size_t>(offTrailer), &pTrl, sizeof(pTrl)))
+        return false;
+    if (!bacaMemAman(reinterpret_cast<std::uintptr_t>(cand) + static_cast<std::size_t>(offTractor), &pTrac, sizeof(pTrac)))
+        return false;
+
+    return stripTbiPtr(pTrl)  == stripTbiPtr(reinterpret_cast<std::uintptr_t>(cand)) &&
+           stripTbiPtr(pTrac) == stripTbiPtr(reinterpret_cast<std::uintptr_t>(veh));
+}
+
+// Deteksi otomatis trailer / mobil yang sedang diderek (tanpa tebak offset hardcoded)
+static void* cariTrailerTerhubungAman(void* veh, const CVector& vehPos, double sekarang)
+{
+    if (veh == nullptr) return nullptr;
+
+    void* cachedTrl = gKamuiTrailerPtr.load();
+    if (cachedTrl != nullptr && gKamuiOffTrailerCache >= 0 && gKamuiOffTractorCache >= 0)
+    {
+        if (apakahKendaraanKamuiAman(cachedTrl) &&
+            cekPasanganPointerTrailer(veh, cachedTrl, gKamuiOffTrailerCache, gKamuiOffTractorCache))
+        {
+            return cachedTrl;
+        }
+        // Trailer sudah dilepas atau berganti
+        gKamuiTrailerPtr.store(nullptr);
+        gKamuiTrlKind.store(KVK_NONE);
+        gKamuiTrlHoldGround.store(false);
+        gKamuiTrlAdaGroundZ = false;
+        gKamuiTrlCalibFromGround = false;
+        tulisLogTombol("KAMUI_VEH_TRAILER: dilepas");
+    }
+
+    if (gFnFindObjectsInRange == nullptr) return nullptr;
+    if (sekarang - gKamuiLastTrlScan < kKamuiTrlScanInterval) return gKamuiTrailerPtr.load();
+    gKamuiLastTrlScan = sekarang;
+
+    void* daftar[8] = {};
+    short jumlah = 0;
+    gFnFindObjectsInRange(&vehPos, 18.0f, false, &jumlah, 8, daftar,
+                          false, true, false, false, false);
+    if (jumlah <= 0) return nullptr;
+    if (jumlah > 8) jumlah = 8;
+
+    static constexpr std::size_t kScanStart = 0x300;
+    static constexpr std::size_t kScanSize  = 0x800; // 0x300 .. 0xB00
+    std::uint8_t bufVeh[kScanSize];
+    bool sudahBacaVeh = false;
+
+    std::uintptr_t vehClean = stripTbiPtr(reinterpret_cast<std::uintptr_t>(veh));
+
+    for (int i = 0; i < jumlah; ++i)
+    {
+        void* cand = daftar[i];
+        if (cand == nullptr || cand == veh) continue;
+        if (!apakahKendaraanKamuiAman(cand)) continue;
+
+        if (gKamuiOffTrailerCache >= 0 && gKamuiOffTractorCache >= 0 &&
+            cekPasanganPointerTrailer(veh, cand, gKamuiOffTrailerCache, gKamuiOffTractorCache))
+        {
+            return cand;
+        }
+
+        if (!sudahBacaVeh)
+        {
+            if (!bacaMemAman(reinterpret_cast<std::uintptr_t>(veh) + kScanStart, bufVeh, kScanSize))
+                return nullptr;
+            sudahBacaVeh = true;
+        }
+
+        std::uintptr_t candClean = stripTbiPtr(reinterpret_cast<std::uintptr_t>(cand));
+        int ketemuOffTrl = -1;
+        for (std::size_t off = 0; off + 8 <= kScanSize; off += 8)
+        {
+            std::uintptr_t val = 0;
+            std::memcpy(&val, bufVeh + off, sizeof(val));
+            if (stripTbiPtr(val) == candClean)
+            {
+                ketemuOffTrl = static_cast<int>(kScanStart + off);
+                // Periksa pasangan bersebelahan (+8 / -8 byte = m_pTractor / m_pTrailer)
+                std::uintptr_t backP = 0, backM = 0;
+                bool okM = (ketemuOffTrl >= 8) &&
+                           bacaMemAman(reinterpret_cast<std::uintptr_t>(cand) + static_cast<std::size_t>(ketemuOffTrl - 8), &backM, sizeof(backM)) &&
+                           stripTbiPtr(backM) == vehClean;
+                bool okP = bacaMemAman(reinterpret_cast<std::uintptr_t>(cand) + static_cast<std::size_t>(ketemuOffTrl + 8), &backP, sizeof(backP)) &&
+                           stripTbiPtr(backP) == vehClean;
+                if (okM || okP)
+                {
+                    gKamuiOffTrailerCache = ketemuOffTrl;
+                    gKamuiOffTractorCache = okM ? (ketemuOffTrl - 8) : (ketemuOffTrl + 8);
+                    return cand;
+                }
+            }
+        }
+    }
+    return nullptr;
 }
 
 static bool apakahKontakLantaiWalkable(const CColPoint* cp, const CVector& cjPos, bool normalDariCJ)
@@ -2175,6 +2653,18 @@ static bool apakahKontakLantaiWalkable(const CColPoint* cp, const CVector& cjPos
     bool isWalkableNormal = (nz > kKamuiFloorNormalMinZ);
     bool isBelowWaist     = (cp->m_vecPoint.z < (cjPos.z + kKamuiPointMaxRelZ));
     return isWalkableNormal && isBelowWaist;
+}
+
+static bool apakahKontakLantaiKendaraan(const CColPoint* cp, const CVector& vehPos, float bottomOff, bool normalDariVeh)
+{
+    if (cp == nullptr) return false;
+    float nz = normalDariVeh ? cp->m_vecNormal.z : -cp->m_vecNormal.z;
+    if (!std::isfinite(nz) || !std::isfinite(cp->m_vecPoint.z)) return false;
+
+    float vehBottomZ = vehPos.z - bottomOff;
+    bool isDrivableNormal = (nz > kKamuiFloorNormalMinZ);
+    bool isNearWheels     = (cp->m_vecPoint.z < (vehBottomZ + kKamuiVehFloorBand));
+    return isDrivableNormal && isNearWheels;
 }
 
 static int filterWallColPoints(void* cj, CColPoint* colPoints, int count, bool selfIsCj)
@@ -2208,6 +2698,160 @@ static int filterWallColPoints(void* cj, CColPoint* colPoints, int count, bool s
     return kept;
 }
 
+static int filterWallColPointsVeh(const CVector& vehPos, float bottomOff, CColPoint* colPoints, int count, bool selfIsVeh)
+{
+    if (colPoints == nullptr || count <= 0) return 0;
+    if (count > 32) count = 32;
+
+    bool punyaPos = apakahKoordValidKamui(vehPos);
+    float maxFloorZ = (vehPos.z - bottomOff) + kKamuiVehFloorBand;
+
+    int kept = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        const CColPoint& cp = colPoints[i];
+        float nz = selfIsVeh ? cp.m_vecNormal.z : -cp.m_vecNormal.z;
+        bool isDrivableNormal = std::isfinite(nz) && (nz > kKamuiFloorNormalMinZ);
+        bool isNearWheels = (!punyaPos) || (std::isfinite(cp.m_vecPoint.z) && cp.m_vecPoint.z < maxFloorZ);
+        if (isDrivableNormal && isNearWheels)
+        {
+            if (kept != i) colPoints[kept] = cp;
+            ++kept;
+        }
+    }
+    return kept;
+}
+
+static void resetStateKendaraanKamui()
+{
+    gKamuiVehiclePtr.store(nullptr);
+    gKamuiTrailerPtr.store(nullptr);
+    gKamuiVehKind.store(KVK_NONE);
+    gKamuiTrlKind.store(KVK_NONE);
+    gKamuiHoldGround.store(false);
+    gKamuiTrlHoldGround.store(false);
+    gKamuiVehCalibFromGround = false;
+    gKamuiTrlCalibFromGround = false;
+    gKamuiTrlAdaGroundZ      = false;
+    gKamuiTrlLastGroundZ     = 0.0f;
+}
+
+static void inisialisasiKendaraanKamui(void* veh, double sekarang, const char* tagLog)
+{
+    if (veh == nullptr) return;
+
+    int kind = klasifikasiKendaraanKamui(veh);
+    bool fromCm = false;
+    float bottomOff = hitungBottomOffsetKendaraan(veh, kind, &fromCm);
+
+    gKamuiVehiclePtr.store(veh);
+    gKamuiVehKind.store(kind);
+    gKamuiVehBottomOff.store(bottomOff);
+    gKamuiHoldGround.store(false);
+    gKamuiAdaGroundZ = false;
+    gKamuiLastGroundZ = 0.0f;
+    gKamuiVehCalibFromGround = false;
+
+    CVector pos = { 0.0f, 0.0f, 0.0f };
+    if (bacaPosisiEntityAman(veh, &pos))
+    {
+        gKamuiVehPosX.store(pos.x);
+        gKamuiVehPosY.store(pos.y);
+        gKamuiVehPosZ.store(pos.z);
+
+        if (!apakahKendaraanNonTanahKamui(kind) && gFnFindGroundZ3D != nullptr)
+        {
+            bool adaTanah = false;
+            void* entTanah = nullptr;
+            float gz = gFnFindGroundZ3D(pos.x, pos.y, pos.z + kKamuiVehRayUp, &adaTanah, &entTanah);
+            bool entKend = (entTanah != nullptr) && apakahKendaraanKamuiAman(entTanah);
+            if (adaTanah && std::isfinite(gz) && gz > kKamuiVoidMinZ && !entKend)
+            {
+                float defOff = 1.0f, minOff = 0.45f, maxOff = 2.1f;
+                batasOffsetKendaraan(kind, &defOff, &minOff, &maxOff);
+                float liveRide = pos.z - gz;
+                if (liveRide >= minOff && liveRide <= maxOff)
+                {
+                    bottomOff = liveRide;
+                    gKamuiVehBottomOff.store(bottomOff);
+                    gKamuiVehCalibFromGround = true;
+                }
+                gKamuiLastGroundZ = gz;
+                gKamuiAdaGroundZ  = true;
+            }
+        }
+        if (!gKamuiAdaGroundZ && !apakahKendaraanNonTanahKamui(kind))
+        {
+            gKamuiLastGroundZ = pos.z - bottomOff;
+            gKamuiAdaGroundZ  = true;
+        }
+
+        // Cek apakah kendaraan ini menarik trailer / derek
+        void* trl = cariTrailerTerhubungAman(veh, pos, sekarang);
+        if (trl != nullptr)
+        {
+            int trlKind = klasifikasiKendaraanKamui(trl);
+            float trlOff = hitungBottomOffsetKendaraan(trl, trlKind, nullptr);
+            gKamuiTrailerPtr.store(trl);
+            gKamuiTrlKind.store(trlKind);
+            gKamuiTrlBottomOff.store(trlOff);
+            CVector trlPos = { 0.0f, 0.0f, 0.0f };
+            if (bacaPosisiEntityAman(trl, &trlPos))
+            {
+                gKamuiTrlPosX.store(trlPos.x);
+                gKamuiTrlPosY.store(trlPos.y);
+                gKamuiTrlPosZ.store(trlPos.z);
+                gKamuiTrlLastGroundZ = trlPos.z - trlOff;
+                gKamuiTrlAdaGroundZ  = true;
+            }
+        }
+    }
+
+    char buf[180];
+    std::snprintf(buf, sizeof(buf),
+        "%s: kind=%s bOff=%.2f(cm=%d,g=%d) nonTanah=%d trl=%d",
+        tagLog != nullptr ? tagLog : "KAMUI_VEH",
+        namaJenisKendaraanKamui(kind), bottomOff,
+        fromCm ? 1 : 0, gKamuiVehCalibFromGround ? 1 : 0,
+        apakahKendaraanNonTanahKamui(kind) ? 1 : 0,
+        gKamuiTrailerPtr.load() != nullptr ? 1 : 0);
+    tulisLogTombol(buf);
+}
+
+static void simpanKeExitVehGrace(void* oldVeh, void* oldTrl)
+{
+    if (oldVeh == nullptr) return;
+    gKamuiExitVehPtr.store(oldVeh);
+    gKamuiExitVehKind.store(gKamuiVehKind.load());
+    gKamuiExitVehBottomOff.store(gKamuiVehBottomOff.load());
+    gKamuiExitVehPosX.store(gKamuiVehPosX.load());
+    gKamuiExitVehPosY.store(gKamuiVehPosY.load());
+    gKamuiExitVehPosZ.store(gKamuiVehPosZ.load());
+    gKamuiExitVehAdaGroundZ  = gKamuiAdaGroundZ;
+    gKamuiExitVehLastGroundZ = gKamuiLastGroundZ;
+    gKamuiExitVehHoldGround.store(false);
+    gKamuiExitVehCalibFromGround = gKamuiVehCalibFromGround;
+
+    if (oldTrl != nullptr)
+    {
+        gKamuiExitTrlPtr.store(oldTrl);
+        gKamuiExitTrlKind.store(gKamuiTrlKind.load());
+        gKamuiExitTrlBottomOff.store(gKamuiTrlBottomOff.load());
+        gKamuiExitTrlPosX.store(gKamuiTrlPosX.load());
+        gKamuiExitTrlPosY.store(gKamuiTrlPosY.load());
+        gKamuiExitTrlPosZ.store(gKamuiTrlPosZ.load());
+        gKamuiExitTrlAdaGroundZ  = gKamuiTrlAdaGroundZ;
+        gKamuiExitTrlLastGroundZ = gKamuiTrlLastGroundZ;
+        gKamuiExitTrlHoldGround.store(false);
+        gKamuiExitTrlCalibFromGround = gKamuiTrlCalibFromGround;
+    }
+    else
+    {
+        gKamuiExitTrlPtr.store(nullptr);
+    }
+    gKamuiExitVehGrace.store(kKamuiExitVehGraceFrames);
+}
+
 static void SetKamuiState(bool enable, void* player, const char* alasan = nullptr, bool forceResetSegera = false)
 {
     bool prev = gKamuiActive.load();
@@ -2216,11 +2860,16 @@ static void SetKamuiState(bool enable, void* player, const char* alasan = nullpt
         if (!enable)
         {
             gKamuiHoldGround.store(false);
-            gKamuiInVehicle.store(false);
+            gKamuiTrlHoldGround.store(false);
             gKamuiPlayerPtr.store(nullptr);
             if (forceResetSegera)
             {
                 gKamuiTransitionGrace.store(0);
+                gKamuiExitVehGrace.store(0);
+                gKamuiExitVehPtr.store(nullptr);
+                gKamuiExitTrlPtr.store(nullptr);
+                gKamuiInVehicle.store(false);
+                resetStateKendaraanKamui();
                 gKamuiAdaGroundZ  = false;
                 gKamuiLastGroundZ = 0.0f;
             }
@@ -2232,62 +2881,128 @@ static void SetKamuiState(bool enable, void* player, const char* alasan = nullpt
 
     gKamuiActive.store(enable);
     gKamuiHoldGround.store(false);
+    gKamuiTrlHoldGround.store(false);
 
     if (enable)
     {
         gKamuiTransitionGrace.store(0);
+        gKamuiVehGraceElapsed = 0;
+        gKamuiVehQuietFrames  = 0;
+        gKamuiLastOverlapFrame.store(-100);
         gKamuiPlayerPtr.store(player);
-        bool inVeh = (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(0, false) != nullptr);
+
+        void* veh = (gFnFindPlayerVehicle != nullptr) ? gFnFindPlayerVehicle(0, false) : nullptr;
+        bool inVeh = (veh != nullptr);
         gKamuiInVehicle.store(inVeh);
         gKamuiAdaGroundZ  = false;
         gKamuiLastGroundZ = 0.0f;
 
-        if (!inVeh && gFnFindPlayerCoors != nullptr)
+        if (inVeh)
         {
-            CVector pos = gFnFindPlayerCoors(0);
-            if (std::isfinite(pos.z))
+            if (veh == gKamuiExitVehPtr.load())
             {
-                bool seedDariRay = false;
-                if (gFnFindGroundZ3D != nullptr)
+                gKamuiExitVehGrace.store(0);
+                gKamuiExitVehPtr.store(nullptr);
+                gKamuiExitTrlPtr.store(nullptr);
+            }
+            inisialisasiKendaraanKamui(veh, waktuSekarangDetik(), "KAMUI_VEH_ON");
+            tulisLogTombol(alasan != nullptr ? alasan : "KAMUI v4: ON [KENDARAAN] (Floor-Guard + Anti-Dmg + 1-Way)");
+        }
+        else
+        {
+            resetStateKendaraanKamui();
+            if (gFnFindPlayerCoors != nullptr)
+            {
+                CVector pos = gFnFindPlayerCoors(0);
+                if (std::isfinite(pos.z))
                 {
-                    bool adaTanah = false;
-                    void* entTanah = nullptr;
-                    float gz = gFnFindGroundZ3D(pos.x, pos.y, pos.z + kKamuiRayUp, &adaTanah, &entTanah);
-                    bool entKend = (entTanah != nullptr) && apakahKendaraanKamuiAman(entTanah);
-                    if (adaTanah && std::isfinite(gz) && gz > kKamuiVoidMinZ && !entKend &&
-                        (gz + kKamuiPedCenterOffset) <= pos.z + 0.40f)
+                    bool seedDariRay = false;
+                    if (gFnFindGroundZ3D != nullptr)
                     {
-                        gKamuiLastGroundZ = gz;
+                        bool adaTanah = false;
+                        void* entTanah = nullptr;
+                        float gz = gFnFindGroundZ3D(pos.x, pos.y, pos.z + kKamuiRayUp, &adaTanah, &entTanah);
+                        bool entKend = (entTanah != nullptr) && apakahKendaraanKamuiAman(entTanah);
+                        if (adaTanah && std::isfinite(gz) && gz > kKamuiVoidMinZ && !entKend &&
+                            (gz + kKamuiPedCenterOffset) <= pos.z + 0.40f)
+                        {
+                            gKamuiLastGroundZ = gz;
+                            gKamuiAdaGroundZ  = true;
+                            seedDariRay = true;
+                        }
+                    }
+                    if (!seedDariRay)
+                    {
+                        gKamuiLastGroundZ = pos.z - kKamuiPedCenterOffset;
                         gKamuiAdaGroundZ  = true;
-                        seedDariRay = true;
                     }
                 }
-                if (!seedDariRay)
-                {
-                    gKamuiLastGroundZ = pos.z - kKamuiPedCenterOffset;
-                    gKamuiAdaGroundZ  = true;
-                }
             }
+            tulisLogTombol(alasan != nullptr ? alasan : "KAMUI v4: ON [JALAN KAKI] (Floor-Guard + Anti-Hit-Reaction + 1-Way)");
         }
-        tulisLogTombol(alasan != nullptr ? alasan : "KAMUI v3: ON (Floor-Guard + Anti-Hit-Reaction + 1-Way)");
     }
     else
     {
         if (forceResetSegera)
         {
             gKamuiTransitionGrace.store(0);
+            gKamuiExitVehGrace.store(0);
+            gKamuiExitVehPtr.store(nullptr);
+            gKamuiExitTrlPtr.store(nullptr);
             gKamuiInVehicle.store(false);
             gKamuiPlayerPtr.store(nullptr);
+            resetStateKendaraanKamui();
             gKamuiAdaGroundZ  = false;
             gKamuiLastGroundZ = 0.0f;
-            tulisLogTombol(alasan != nullptr ? alasan : "KAMUI v3: FORCE OFF");
+            tulisLogTombol(alasan != nullptr ? alasan : "KAMUI v4: FORCE OFF");
             return;
         }
 
-        // Koreksi posisi anti-tenggelam instan sebelum kolisi penuh pulih
+        if (gKamuiInVehicle.load() && gKamuiVehiclePtr.load() != nullptr)
+        {
+            // Transisi aman khusus kendaraan: angkat jika tenggelam di bawah aspal & tahan grace panjang
+            void* veh = gKamuiVehiclePtr.load();
+            int kind = gKamuiVehKind.load();
+            float bOff = gKamuiVehBottomOff.load();
+            CVector pos = { 0.0f, 0.0f, 0.0f };
+            if (!apakahKendaraanNonTanahKamui(kind) &&
+                bacaPosisiEntityAman(veh, &pos) && gFnFindGroundZ3D != nullptr)
+            {
+                bool adaTanah = false;
+                void* entTanah = nullptr;
+                float gz = gFnFindGroundZ3D(pos.x, pos.y, pos.z + kKamuiVehRayUp, &adaTanah, &entTanah);
+                if (adaTanah && std::isfinite(gz) && gz > kKamuiVoidMinZ &&
+                    (entTanah == nullptr || !apakahKendaraanKamuiAman(entTanah)))
+                {
+                    float minZ = gz + bOff;
+                    if (pos.z < minZ - kKamuiVehSinkTolerance)
+                    {
+                        if ((pos.z < minZ - kKamuiVehHardDropSnap) && gFnTeleportEntity != nullptr)
+                        {
+                            CVector pFix = { pos.x, pos.y, minZ + 0.05f };
+                            gFnTeleportEntity(veh, pFix, 0);
+                        }
+                        else if (!tulisPosisiZEntityAman(veh, pos, minZ, 0.25f) && gFnTeleportEntity != nullptr)
+                        {
+                            CVector pFix = { pos.x, pos.y, minZ };
+                            gFnTeleportEntity(veh, pFix, 0);
+                        }
+                    }
+                }
+            }
+
+            gKamuiVehGraceElapsed = 0;
+            gKamuiVehQuietFrames  = 0;
+            gKamuiLastOverlapFrame.store(-100);
+            gKamuiTransitionGrace.store(kKamuiVehGraceBase);
+            gKamuiPlayerPtr.store(nullptr);
+            tulisLogTombol(alasan != nullptr ? alasan : "KAMUI v4: OFF [KENDARAAN] (Transisi grace aman aktif)");
+            return;
+        }
+
+        // Jalan kaki: koreksi posisi anti-tenggelam instan sebelum kolisi penuh pulih
         void* cj = (player != nullptr) ? player : ambilCJAktifKamui();
-        if (cj != nullptr && !gKamuiInVehicle.load() &&
-            gFnFindPlayerCoors != nullptr && gFnFindGroundZ3D != nullptr)
+        if (cj != nullptr && gFnFindPlayerCoors != nullptr && gFnFindGroundZ3D != nullptr)
         {
             CVector pos = gFnFindPlayerCoors(0);
             bool adaTanah = false;
@@ -2313,10 +3028,9 @@ static void SetKamuiState(bool enable, void* player, const char* alasan = nullpt
             }
         }
 
-        // Tahan gKamuiAdaGroundZ selama grace 10 frame; di-reset otomatis saat grace habis di Hook_CGameProcess
-        gKamuiTransitionGrace.store(10);
+        gKamuiTransitionGrace.store(kKamuiPedGraceFrames);
         gKamuiPlayerPtr.store(nullptr);
-        tulisLogTombol(alasan != nullptr ? alasan : "KAMUI v3: OFF (Kolisi normal dipulihkan)");
+        tulisLogTombol(alasan != nullptr ? alasan : "KAMUI v4: OFF (Kolisi normal dipulihkan)");
     }
 }
 
@@ -2356,11 +3070,9 @@ static void jagaBatasZKamui(void* cj, double sekarang)
         if (adaTanah && std::isfinite(gz) && gz > kKamuiVoidMinZ)
         {
             bool entKendaraan = (entTanah != nullptr) && apakahKendaraanKamuiAman(entTanah);
-            // Izinkan kenaikan tanjakan/undakan hingga 1.4m; tetap tolak atap tinggi di atas kepala
             alasanLoncat = (gKamuiAdaGroundZ &&
                             gz > gKamuiLastGroundZ + kKamuiStepUpMax &&
                             (gz + kKamuiPedCenterOffset) > pos.z + 0.85f);
-            // Tolak drop mendadak ke void/mesh bawah tanah (baik entTanah NULL maupun plane di bawah -2m)
             alasanDrop = (gKamuiAdaGroundZ &&
                           (gKamuiLastGroundZ - gz) > kKamuiDropVoidMax &&
                           (entTanah == nullptr || gz <= -2.0f));
@@ -2371,7 +3083,6 @@ static void jagaBatasZKamui(void* cj, double sekarang)
         }
     }
 
-    // Fallback FindGroundZ2D HANYA jika CJ sudah terlanjur tenggelam di bawah permukaan jalan
     if (!groundValid && gFnFindGroundZ2D != nullptr && gKamuiAdaGroundZ &&
         pos.z < gKamuiLastGroundZ - 0.35f)
     {
@@ -2404,13 +3115,14 @@ static void jagaBatasZKamui(void* cj, double sekarang)
     bool tenggelam = (pos.z < minZ - kKamuiSinkTolerance);
     bool daruratVoid = (pos.z < kKamuiVoidMinZ) || (pos.z < minZ - kKamuiHardDropSnap);
 
-    // Di gedung hampa/void: tahan Z & matikan jatuh sedikit lebih awal (0.08f) agar tidak menumpuk velocity turun
     bool tahanGravitasi = tenggelam || (!groundValid && pos.z <= minZ + 0.08f);
     gKamuiHoldGround.store(tahanGravitasi);
 
+    int tulisOk = -1;
     if (tenggelam || daruratVoid)
     {
         bool langsungTulisOk = (!daruratVoid) && tulisPosisiZCJAman(cj, pos, minZ);
+        tulisOk = langsungTulisOk ? 1 : 0;
         bool bolehTp = (sekarang - gKamuiLastEmergencyTp >= kKamuiEmergencyTpCd);
 
         if (!langsungTulisOk && daruratVoid && bolehTp && gFnTeleport != nullptr)
@@ -2422,7 +3134,6 @@ static void jagaBatasZKamui(void* cj, double sekarang)
         }
         else if (!langsungTulisOk && !daruratVoid)
         {
-            // Tetap utamakan tulis langsung; hanya pakai Teleport bila benar-benar mentok dan cooldown habis
             if (!tulisPosisiZCJAman(cj, pos, minZ) && bolehTp && gFnTeleport != nullptr)
             {
                 gKamuiLastEmergencyTp = sekarang;
@@ -2432,27 +3143,181 @@ static void jagaBatasZKamui(void* cj, double sekarang)
         }
     }
 
-    // Log diagnostik ter-throttle (maks 1 baris / 0.5 detik) saat kondisi anomali
     if ((!groundValid || tenggelam) && (sekarang - gKamuiLastDiagLog >= 0.5))
     {
         gKamuiLastDiagLog = sekarang;
-        char dBuf[160];
+        char dBuf[176];
         std::snprintf(dBuf, sizeof(dBuf),
-            "KAMUI_DIAG z=%.2f minZ=%.2f lastGz=%.2f valid=%d sink=%d hold=%d l=%d d=%d",
+            "KAMUI_DIAG z=%.2f minZ=%.2f lastGz=%.2f valid=%d sink=%d hold=%d w=%d l=%d d=%d",
             pos.z, minZ, gKamuiLastGroundZ, groundValid ? 1 : 0,
-            tenggelam ? 1 : 0, tahanGravitasi ? 1 : 0,
+            tenggelam ? 1 : 0, tahanGravitasi ? 1 : 0, tulisOk,
             alasanLoncat ? 1 : 0, alasanDrop ? 1 : 0);
         tulisLogTombol(dBuf);
     }
 }
 
+static void jagaBatasZKamuiVeh(void* veh, int kind,
+                               std::atomic<float>& posXAtom, std::atomic<float>& posYAtom, std::atomic<float>& posZAtom,
+                               std::atomic<float>& bottomOffAtom, std::atomic<bool>& holdAtom,
+                               bool& adaGroundZ, float& lastGroundZ, bool& calibFromGround,
+                               double& lastTpTime, double sekarang, bool isTrailer, bool logDiag)
+{
+    if (veh == nullptr) return;
+    CVector pos = { 0.0f, 0.0f, 0.0f };
+    if (!bacaPosisiEntityAman(veh, &pos))
+        return;
 
+    posXAtom.store(pos.x);
+    posYAtom.store(pos.y);
+    posZAtom.store(pos.z);
 
-// --- 2 Hook Kekebalan Satu Arah (Damage dari CJ ke Peds TETAP AKTIF 100%) ---
+    // Perahu, Heli, Pesawat, Kereta: jangan pernah dipaksa menempel tanah; lindungi dari void saja
+    if (apakahKendaraanNonTanahKamui(kind))
+    {
+        holdAtom.store(false);
+        if (pos.z < kKamuiVoidMinZ)
+        {
+            float safeZ = kKamuiVoidMinZ + 2.5f;
+            if (!tulisPosisiZEntityAman(veh, pos, safeZ, 0.35f) &&
+                (sekarang - lastTpTime >= kKamuiEmergencyTpCd) && gFnTeleportEntity != nullptr)
+            {
+                lastTpTime = sekarang;
+                CVector pFix = { pos.x, pos.y, safeZ };
+                gFnTeleportEntity(veh, pFix, 0);
+                tulisLogTombol("KAMUI_VEH_FIX: non-tanah keluar dari void");
+            }
+            posZAtom.store(safeZ);
+        }
+        return;
+    }
+
+    float defOff = 1.0f, minOff = 0.45f, maxOff = 2.1f;
+    batasOffsetKendaraan(kind, &defOff, &minOff, &maxOff);
+    float bOff = batasiFloat(bottomOffAtom.load(), minOff, maxOff);
+
+    bool adaTanah = false;
+    void* entTanah = nullptr;
+    float gz = 0.0f;
+    bool groundValid = false;
+    bool alasanLoncat = false;
+    bool alasanDrop = false;
+
+    if (gFnFindGroundZ3D != nullptr)
+    {
+        gz = gFnFindGroundZ3D(pos.x, pos.y, pos.z + kKamuiVehRayUp, &adaTanah, &entTanah);
+        if (adaTanah && std::isfinite(gz) && gz > kKamuiVoidMinZ)
+        {
+            bool entKendaraan = (entTanah != nullptr) && apakahKendaraanKamuiAman(entTanah);
+            alasanLoncat = (adaGroundZ &&
+                            gz > lastGroundZ + kKamuiVehStepUpMax &&
+                            (gz + bOff) > pos.z + 1.0f);
+            alasanDrop = (adaGroundZ &&
+                          (lastGroundZ - gz) > kKamuiDropVoidMax &&
+                          (entTanah == nullptr || gz <= -2.0f));
+            if (!entKendaraan && !alasanLoncat && !alasanDrop)
+            {
+                groundValid = true;
+            }
+        }
+    }
+
+    if (!groundValid && gFnFindGroundZ2D != nullptr && adaGroundZ && pos.z < lastGroundZ - 0.35f)
+    {
+        float gz2 = gFnFindGroundZ2D(pos.x, pos.y);
+        if (std::isfinite(gz2) && gz2 > kKamuiVoidMinZ &&
+            gz2 >= lastGroundZ - 3.5f && gz2 <= lastGroundZ + 2.0f)
+        {
+            gz = gz2;
+            groundValid = true;
+        }
+    }
+
+    if (groundValid)
+    {
+        lastGroundZ = gz;
+        adaGroundZ  = true;
+
+        float liveRide = pos.z - gz;
+        if (liveRide >= minOff && liveRide <= maxOff)
+        {
+            if (!calibFromGround)
+            {
+                bOff = liveRide;
+                calibFromGround = true;
+                bottomOffAtom.store(bOff);
+            }
+            else if (std::fabs(liveRide - bOff) < 0.35f)
+            {
+                bOff = bOff * 0.85f + liveRide * 0.15f;
+                bottomOffAtom.store(bOff);
+            }
+        }
+    }
+    else if (adaGroundZ)
+    {
+        gz = lastGroundZ;
+    }
+    else
+    {
+        gz = pos.z - bOff;
+        lastGroundZ = gz;
+        adaGroundZ  = true;
+    }
+
+    float minZ = gz + bOff;
+    bool tenggelam   = (pos.z < minZ - kKamuiVehSinkTolerance);
+    bool daruratVoid = (pos.z < kKamuiVoidMinZ) || (pos.z < minZ - kKamuiVehHardDropSnap);
+
+    bool tahanGravitasi = tenggelam || (!groundValid && pos.z <= minZ + 0.12f);
+    holdAtom.store(tahanGravitasi);
+
+    int tulisOk = -1;
+    if (tenggelam || daruratVoid)
+    {
+        bool langsungTulisOk = (!daruratVoid) && tulisPosisiZEntityAman(veh, pos, minZ, 0.25f);
+        tulisOk = langsungTulisOk ? 1 : 0;
+        bool bolehTp = (sekarang - lastTpTime >= kKamuiEmergencyTpCd);
+
+        if (!langsungTulisOk && daruratVoid && bolehTp && gFnTeleportEntity != nullptr)
+        {
+            lastTpTime = sekarang;
+            CVector pFix = { pos.x, pos.y, minZ + 0.08f };
+            gFnTeleportEntity(veh, pFix, 0);
+            posZAtom.store(minZ + 0.08f);
+            tulisLogTombol(isTrailer ? "KAMUI_TRL_FIX: emergency TpEntity" : "KAMUI_VEH_FIX: emergency TpEntity");
+        }
+        else if (langsungTulisOk)
+        {
+            posZAtom.store(minZ);
+        }
+        else if (!daruratVoid && bolehTp && gFnTeleportEntity != nullptr)
+        {
+            lastTpTime = sekarang;
+            CVector pFix = { pos.x, pos.y, minZ };
+            gFnTeleportEntity(veh, pFix, 0);
+            posZAtom.store(minZ);
+        }
+    }
+
+    if (logDiag && (!groundValid || tenggelam) && (sekarang - gKamuiLastVehDiagLog >= 0.5))
+    {
+        gKamuiLastVehDiagLog = sekarang;
+        char dBuf[200];
+        std::snprintf(dBuf, sizeof(dBuf),
+            "KAMUI_VEH_DIAG [%s%s] z=%.2f minZ=%.2f gz=%.2f bOff=%.2f v=%d s=%d h=%d w=%d l=%d d=%d",
+            namaJenisKendaraanKamui(kind), isTrailer ? ":TRL" : "",
+            pos.z, minZ, lastGroundZ, bOff,
+            groundValid ? 1 : 0, tenggelam ? 1 : 0, tahanGravitasi ? 1 : 0,
+            tulisOk, alasanLoncat ? 1 : 0, alasanDrop ? 1 : 0);
+        tulisLogTombol(dBuf);
+    }
+}
+
+// --- Hook Kekebalan Satu Arah (CJ + Kendaraan Aktif + Trailer) ---
 static void Hook_GenerateDamageEvent(void* victim, void* creator, int weaponType,
                                      int damageFactor, int pedPiece, int direction)
 {
-    if (gKamuiActive.load() && victim != nullptr && victim == ambilCJAktifKamui())
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetKamui(victim))
         return;
     if (Orig_GenerateDamageEvent != nullptr)
         Orig_GenerateDamageEvent(victim, creator, weaponType, damageFactor, pedPiece, direction);
@@ -2460,18 +3325,126 @@ static void Hook_GenerateDamageEvent(void* victim, void* creator, int weaponType
 
 static bool Hook_CanPhysicalBeDamaged(void* thisPhys, int weaponType, std::uint8_t* specialFlag)
 {
-    if (gKamuiActive.load() && thisPhys != nullptr && thisPhys == ambilCJAktifKamui())
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetKamui(thisPhys))
         return false;
     return (Orig_CanPhysicalBeDamaged != nullptr)
         ? Orig_CanPhysicalBeDamaged(thisPhys, weaponType, specialFlag)
         : true;
 }
 
-// --- Kamui v3: Anti-Hit-Reaction & Efek Tembakan Tembus (1-Way) ---
+static bool Hook_CanVehicleBeDamaged(void* thisVeh, void* damager, int weaponType, std::uint8_t* specialFlag)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(thisVeh))
+    {
+        catatKamuiV3Hit("CanVehBeDamaged");
+        return false;
+    }
+    return (Orig_CanVehicleBeDamaged != nullptr)
+        ? Orig_CanVehicleBeDamaged(thisVeh, damager, weaponType, specialFlag)
+        : true;
+}
+
+static void Hook_VehicleInflictDamage(void* thisVeh, void* damager, int weaponType, float intensity, CVector coords)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(thisVeh))
+    {
+        catatKamuiV3Hit("VehInflictDmg");
+        return;
+    }
+    if (Orig_VehicleInflictDamage != nullptr)
+        Orig_VehicleInflictDamage(thisVeh, damager, weaponType, intensity, coords);
+}
+
+static void Hook_AutoVehicleDamage(void* thisVeh, float intensity, std::uint16_t component,
+                                   void* damager, CVector* colCoors, CVector* colDir, int weaponType)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(thisVeh))
+    {
+        catatKamuiV3Hit("AutoVehDmg");
+        return;
+    }
+    if (Orig_AutoVehicleDamage != nullptr)
+        Orig_AutoVehicleDamage(thisVeh, intensity, component, damager, colCoors, colDir, weaponType);
+}
+
+static void Hook_BikeVehicleDamage(void* thisVeh, float intensity, std::uint16_t component,
+                                   void* damager, CVector* colCoors, CVector* colDir, int weaponType)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(thisVeh))
+    {
+        catatKamuiV3Hit("BikeVehDmg");
+        return;
+    }
+    if (Orig_BikeVehicleDamage != nullptr)
+        Orig_BikeVehicleDamage(thisVeh, intensity, component, damager, colCoors, colDir, weaponType);
+}
+
+static void Hook_VehVehicleDamage(void* thisVeh, float intensity, std::uint16_t component,
+                                  void* damager, CVector* colCoors, CVector* colDir, int weaponType)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(thisVeh))
+    {
+        catatKamuiV3Hit("VehBaseDmg");
+        return;
+    }
+    if (Orig_VehVehicleDamage != nullptr)
+        Orig_VehVehicleDamage(thisVeh, intensity, component, damager, colCoors, colDir, weaponType);
+}
+
+static bool Hook_DamageKnockOffRider(void* veh, float intensity, std::uint16_t component,
+                                     void* damager, CVector* colPoint, CVector* colDir)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(veh))
+    {
+        catatKamuiV3Hit("KnockOffRider");
+        return false;
+    }
+    return (Orig_DamageKnockOffRider != nullptr)
+        ? Orig_DamageKnockOffRider(veh, intensity, component, damager, colPoint, colDir)
+        : false;
+}
+
+static void Hook_KillPedWithCar(void* thisPed, void* car, float damageIntensity, bool playScream)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(car))
+    {
+        catatKamuiV3Hit("KillPedWithCar");
+        return;
+    }
+    if (Orig_KillPedWithCar != nullptr)
+        Orig_KillPedWithCar(thisPed, car, damageIntensity, playScream);
+}
+
+static bool Hook_FightHitCar(void* thisTask, void* attacker, void* veh,
+                             void* hitPos, void* hitDir, short nTime, std::uint8_t arg)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(veh))
+    {
+        catatKamuiV3Hit("FightHitCar");
+        return false;
+    }
+    return (Orig_FightHitCar != nullptr)
+        ? Orig_FightHitCar(thisTask, attacker, veh, hitPos, hitDir, nTime, arg)
+        : false;
+}
+
+static void Hook_DoBladeCollision(void* thisVeh, CVector bladePos, void* matrix,
+                                  short bladeNum, float angle, float radius)
+{
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetVehAktif(thisVeh))
+    {
+        catatKamuiV3Hit("DoBladeCol");
+        return;
+    }
+    if (Orig_DoBladeCollision != nullptr)
+        Orig_DoBladeCollision(thisVeh, bladePos, matrix, bladeNum, angle, radius);
+}
+
+// --- Kamui v3/v4: Anti-Hit-Reaction & Efek Tembakan Tembus (1-Way) ---
 static void Hook_DoBulletImpact(void* thisWeapon, void* firingEntity, void* collideEntity,
                                 CVector* startPos, CVector* endPos, CColPoint* colPoint, int incrementalHit)
 {
-    if (gKamuiActive.load() && collideEntity != nullptr && collideEntity == ambilCJAktifKamui())
+    if (apakahKamuiAdaAktivitasHook() && apakahTargetKamui(collideEntity))
     {
         catatKamuiV3Hit("DoBulletImpact");
         return;
@@ -2482,10 +3455,10 @@ static void Hook_DoBulletImpact(void* thisWeapon, void* firingEntity, void* coll
 
 static bool Hook_TaskBeHit_ProcessPed(void* thisTask, void* ped)
 {
-    if (gKamuiActive.load() && ped != nullptr && ped == ambilCJAktifKamui())
+    if (apakahKamuiPhasingAktif() && apakahTargetCJ(ped))
     {
         catatKamuiV3Hit("BeHitTask");
-        return true; // true = selesai -> langsung dibuang CTaskManager
+        return true;
     }
     return (Orig_TaskBeHit_ProcessPed != nullptr)
         ? Orig_TaskBeHit_ProcessPed(thisTask, ped)
@@ -2494,7 +3467,7 @@ static bool Hook_TaskBeHit_ProcessPed(void* thisTask, void* ped)
 
 static bool Hook_TaskBeHitMoving_ProcessPed(void* thisTask, void* ped)
 {
-    if (gKamuiActive.load() && ped != nullptr && ped == ambilCJAktifKamui())
+    if (apakahKamuiPhasingAktif() && apakahTargetCJ(ped))
     {
         catatKamuiV3Hit("BeHitMoving");
         return true;
@@ -2507,7 +3480,7 @@ static bool Hook_TaskBeHitMoving_ProcessPed(void* thisTask, void* ped)
 static bool Hook_FightHitPed(void* thisTask, void* attacker, void* victim,
                              void* hitPos, void* hitDir, short nTime)
 {
-    if (gKamuiActive.load() && victim != nullptr && victim == ambilCJAktifKamui())
+    if (apakahKamuiPhasingAktif() && apakahTargetCJ(victim))
     {
         catatKamuiV3Hit("FightHitPed");
         return false;
@@ -2520,11 +3493,11 @@ static bool Hook_FightHitPed(void* thisTask, void* attacker, void* victim,
 static bool Hook_BeHitWhileBlocking(void* thisTask, void* ped, void* attacker,
                                     int arg1, int arg2)
 {
-    if (gKamuiActive.load() && ped != nullptr && ped == ambilCJAktifKamui())
+    if (apakahKamuiPhasingAktif() && apakahTargetCJ(ped))
     {
         catatKamuiV3Hit("BeHitWhileBlocking");
         return false;
-      }
+    }
     return (Orig_BeHitWhileBlocking != nullptr)
         ? Orig_BeHitWhileBlocking(thisTask, ped, attacker, arg1, arg2)
         : false;
@@ -2538,12 +3511,12 @@ static bool Hook_ProcessCollisionSectorList(void* thisPhys, int sectorX, int sec
         : false;
 }
 
-// --- ProcessShiftSectorList: cegah overlap dinding mendorong CJ balik ---
+// --- ProcessShiftSectorList: cegah overlap dinding mendorong CJ/kendaraan balik ---
 static bool Hook_ProcessShiftSectorList(void* thisPhys, int sectorX, int sectorY)
 {
-    if (kKamuiSkipProcShift && apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() &&
-        thisPhys != nullptr && thisPhys == ambilCJAktifKamui())
+    if (kKamuiSkipProcShift && apakahKamuiAdaAktivitasHook() && apakahTargetKamui(thisPhys))
     {
+        catatOverlapVehGrace(thisPhys);
         return false;
     }
     return (Orig_ProcessShiftSector != nullptr)
@@ -2551,24 +3524,65 @@ static bool Hook_ProcessShiftSectorList(void* thisPhys, int sectorX, int sectorY
         : false;
 }
 
-// --- Hybrid Normal-Filter untuk ApplyCollision (Ent / Phys / Alt) ---
+// --- Hybrid Normal-Filter untuk ApplyCollision / ApplyFriction / ApplySoftCollision ---
 static bool harusAbaikanKolisiKamui(void* thisPhys, void* otherEnt, const void* colPoint)
 {
-    if (!apakahKamuiPhasingAktif() || gKamuiInVehicle.load()) return false;
-    void* cj = ambilCJAktifKamui();
-    if (cj == nullptr || (thisPhys != cj && otherEnt != cj)) return false;
+    if (!apakahKamuiAdaAktivitasHook()) return false;
 
-    bool thisIsCj = (thisPhys == cj);
-    void* lawan   = thisIsCj ? otherEnt : thisPhys;
+    bool thisIsCj  = apakahTargetCJ(thisPhys);
+    bool otherIsCj = apakahTargetCJ(otherEnt);
 
-    if (apakahKendaraanKamui(lawan) || apakahPedKamui(lawan)) return true;
+    CVector thisVehPos = { 0.0f, 0.0f, 0.0f }, otherVehPos = { 0.0f, 0.0f, 0.0f };
+    float   thisVehOff = 1.0f, otherVehOff = 1.0f;
+    bool    thisGraceTrk = false, otherGraceTrk = false;
+    bool    thisIsVeh  = ambilInfoVehTarget(thisPhys, &thisVehPos, &thisVehOff, &thisGraceTrk);
+    bool    otherIsVeh = ambilInfoVehTarget(otherEnt, &otherVehPos, &otherVehOff, &otherGraceTrk);
 
-    if (colPoint == nullptr || gFnFindPlayerCoors == nullptr) return false;
+    bool thisIsTarget  = thisIsCj || thisIsVeh;
+    bool otherIsTarget = otherIsCj || otherIsVeh;
+    if (!thisIsTarget && !otherIsTarget) return false;
+
+    // Interaksi internal milik sendiri (CJ <-> kendaraan sendiri, truk <-> trailer sendiri) jangan diputus
+    if (thisIsTarget && otherIsTarget) return false;
+
+    bool isVehCase    = thisIsVeh || otherIsVeh;
+    bool targetIsThis = isVehCase ? thisIsVeh : thisIsCj;
+    void* targetEnt   = targetIsThis ? thisPhys : otherEnt;
+    void* lawan       = targetIsThis ? otherEnt : thisPhys;
+
+    if (apakahKendaraanKamui(lawan) || apakahPedKamui(lawan))
+    {
+        if (isVehCase && ((targetIsThis && thisGraceTrk) || (!targetIsThis && otherGraceTrk)))
+            catatOverlapVehGrace(targetEnt);
+        return true;
+    }
+
+    if (isVehCase && apakahObjekKamui(lawan))
+    {
+        if ((targetIsThis && thisGraceTrk) || (!targetIsThis && otherGraceTrk))
+            catatOverlapVehGrace(targetEnt);
+        return true;
+    }
+
+    if (colPoint == nullptr) return false;
+    const CColPoint* cp = static_cast<const CColPoint*>(colPoint);
+
+    if (isVehCase)
+    {
+        const CVector& vPos = targetIsThis ? thisVehPos : otherVehPos;
+        float vOff = targetIsThis ? thisVehOff : otherVehOff;
+        if (!apakahKoordValidKamui(vPos)) return false;
+
+        bool abaikan = !apakahKontakLantaiKendaraan(cp, vPos, vOff, targetIsThis);
+        if (abaikan && ((targetIsThis && thisGraceTrk) || (!targetIsThis && otherGraceTrk)))
+            catatOverlapVehGrace(targetEnt);
+        return abaikan;
+    }
+
+    if (gFnFindPlayerCoors == nullptr) return false;
     CVector cjPos = gFnFindPlayerCoors(0);
     if (!std::isfinite(cjPos.z)) return false;
-
-    const CColPoint* cp = static_cast<const CColPoint*>(colPoint);
-    return !apakahKontakLantaiWalkable(cp, cjPos, thisIsCj);
+    return !apakahKontakLantaiWalkable(cp, cjPos, targetIsThis);
 }
 
 static bool Hook_ApplyCollisionEnt(void* thisPhys, void* otherEnt, void* colPoint, float* impulse)
@@ -2598,18 +3612,31 @@ static bool Hook_ApplyCollisionAlt(void* thisPhys, void* otherEnt, void* colPoin
 
 static void Hook_ApplyGravity(void* thisPhys)
 {
-    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && gKamuiHoldGround.load() &&
-        thisPhys != nullptr && thisPhys == ambilCJAktifKamui())
+    if (thisPhys != nullptr && apakahKamuiAdaAktivitasHook())
     {
-        return;
+        if (apakahKamuiPhasingAktif())
+        {
+            if (!gKamuiInVehicle.load() && gKamuiHoldGround.load() && thisPhys == ambilCJAktifKamui())
+                return;
+            if (gKamuiHoldGround.load() && thisPhys == gKamuiVehiclePtr.load())
+                return;
+            if (gKamuiTrlHoldGround.load() && thisPhys == gKamuiTrailerPtr.load())
+                return;
+        }
+        if (gKamuiExitVehGrace.load() > 0)
+        {
+            if (gKamuiExitVehHoldGround.load() && thisPhys == gKamuiExitVehPtr.load())
+                return;
+            if (gKamuiExitTrlHoldGround.load() && thisPhys == gKamuiExitTrlPtr.load())
+                return;
+        }
     }
     if (Orig_ApplyGravity != nullptr) Orig_ApplyGravity(thisPhys);
 }
 
 static bool Hook_PositionPedOutOfCollision(void* thisPed)
 {
-    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() &&
-        thisPed != nullptr && thisPed == ambilCJAktifKamui())
+    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && apakahTargetCJ(thisPed))
     {
         return false;
     }
@@ -2617,14 +3644,11 @@ static bool Hook_PositionPedOutOfCollision(void* thisPed)
         ? Orig_PositionPedOutOfCollision(thisPed)
         : false;
 }
+
 static bool Hook_ApplyFrictionEnt(void* thisPhys, float fSpringForce, void* colPoint)
 {
-    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() &&
-        thisPhys != nullptr && thisPhys == ambilCJAktifKamui())
-    {
-        if (harusAbaikanKolisiKamui(thisPhys, nullptr, colPoint))
-            return false;
-    }
+    if (harusAbaikanKolisiKamui(thisPhys, nullptr, colPoint))
+        return false;
     return (Orig_ApplyFrictionEnt != nullptr)
         ? Orig_ApplyFrictionEnt(thisPhys, fSpringForce, colPoint)
         : false;
@@ -2659,9 +3683,9 @@ static bool Hook_ApplySoftColPhys(void* thisPhys, void* otherPhys, void* colPoin
 
 static bool Hook_ProcessShift(void* thisPhys)
 {
-    if (kKamuiSkipProcShift && apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() &&
-        thisPhys != nullptr && thisPhys == ambilCJAktifKamui())
+    if (kKamuiSkipProcShift && apakahKamuiAdaAktivitasHook() && apakahTargetKamui(thisPhys))
     {
+        catatOverlapVehGrace(thisPhys);
         return false;
     }
     return (Orig_ProcessShift != nullptr)
@@ -2671,8 +3695,7 @@ static bool Hook_ProcessShift(void* thisPhys)
 
 static bool Hook_PosPedOutOfColVeh(void* thisPed, int idx, void* veh, bool bFlag)
 {
-    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() &&
-        thisPed != nullptr && thisPed == ambilCJAktifKamui())
+    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && apakahTargetCJ(thisPed))
     {
         return false;
     }
@@ -2687,37 +3710,69 @@ static bool Hook_TaskFall_ProcessPed(void* thisTask, void* ped)
     if (gKamuiActive.load() && !gKamuiInVehicle.load() && gKamuiHoldGround.load() &&
         ped != nullptr && ped == ambilCJAktifKamui())
     {
-        return true; // selesai -> mencegah analog terkunci di pose jatuh
+        return true;
     }
     return (Orig_TaskFall_ProcessPed != nullptr)
         ? Orig_TaskFall_ProcessPed(thisTask, ped)
         : false;
 }
 
-// --- Hybrid Filter pada ProcessEntityCollision (Ped, Phys, Kendaraan) ---
+// --- Hybrid Filter Terpadu pada ProcessEntityCollision (CJ + Semua Kelas Kendaraan + Trailer) ---
 static int tanganiEntityProcessCol(FnEntityProcessCollision origFn, void* self, void* other, CColPoint* colPoints)
 {
     if (origFn == nullptr) return 0;
 
-    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load())
+    if (apakahKamuiAdaAktivitasHook())
     {
-        void* cj = ambilCJAktifKamui();
-        if (cj != nullptr && (self == cj || other == cj))
+        bool selfIsCj  = apakahTargetCJ(self);
+        bool otherIsCj = apakahTargetCJ(other);
+
+        CVector selfVehPos = { 0.0f, 0.0f, 0.0f }, otherVehPos = { 0.0f, 0.0f, 0.0f };
+        float   selfVehOff = 1.0f, otherVehOff = 1.0f;
+        bool    selfGraceTrk = false, otherGraceTrk = false;
+        bool    selfIsVeh  = ambilInfoVehTarget(self, &selfVehPos, &selfVehOff, &selfGraceTrk);
+        bool    otherIsVeh = ambilInfoVehTarget(other, &otherVehPos, &otherVehOff, &otherGraceTrk);
+
+        bool selfIsTarget  = selfIsCj || selfIsVeh;
+        bool otherIsTarget = otherIsCj || otherIsVeh;
+
+        // Jika dua-duanya target sendiri (mis. CJ <-> kendaraan sendiri, truk <-> trailer sendiri): teruskan normal
+        if (selfIsTarget != otherIsTarget)
         {
-            bool selfIsCj = (self == cj);
-            void* lawan   = selfIsCj ? other : self;
+            bool isVehCase    = selfIsVeh || otherIsVeh;
+            bool targetIsSelf = isVehCase ? selfIsVeh : selfIsCj;
+            void* targetEnt   = targetIsSelf ? self : other;
+            void* lawan       = targetIsSelf ? other : self;
 
             if (apakahPedKamui(lawan) || apakahKendaraanKamui(lawan))
+            {
+                if (isVehCase && ((targetIsSelf && selfGraceTrk) || (!targetIsSelf && otherGraceTrk)))
+                    catatOverlapVehGrace(targetEnt);
                 return 0;
+            }
+
+            if (isVehCase && apakahObjekKamui(lawan))
+            {
+                if ((targetIsSelf && selfGraceTrk) || (!targetIsSelf && otherGraceTrk))
+                    catatOverlapVehGrace(targetEnt);
+                return 0;
+            }
 
             int count = origFn(self, other, colPoints);
-            if (count <= 0) return count;
+            if (count <= 0 || colPoints == nullptr) return count;
 
-            if (colPoints != nullptr)
+            int kept = isVehCase
+                ? filterWallColPointsVeh(targetIsSelf ? selfVehPos : otherVehPos,
+                                         targetIsSelf ? selfVehOff : otherVehOff,
+                                         colPoints, count, targetIsSelf)
+                : filterWallColPoints(targetEnt, colPoints, count, targetIsSelf);
+
+            if (kept < count && isVehCase &&
+                ((targetIsSelf && selfGraceTrk) || (!targetIsSelf && otherGraceTrk)))
             {
-                return filterWallColPoints(cj, colPoints, count, selfIsCj);
+                catatOverlapVehGrace(targetEnt);
             }
-            return count;
+            return kept;
         }
     }
     return origFn(self, other, colPoints);
@@ -2733,36 +3788,50 @@ static int Hook_PhysProcessEntCol(void* self, void* other, CColPoint* cp)
 }
 static int Hook_AutoProcessEntCol(void* self, void* other, CColPoint* cp)
 {
-    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
-        return 0;
-    return Orig_AutoProcessEntCol ? Orig_AutoProcessEntCol(self, other, cp) : 0;
+    return tanganiEntityProcessCol(Orig_AutoProcessEntCol, self, other, cp);
 }
 static int Hook_BikeProcessEntCol(void* self, void* other, CColPoint* cp)
 {
-    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
-        return 0;
-    return Orig_BikeProcessEntCol ? Orig_BikeProcessEntCol(self, other, cp) : 0;
+    return tanganiEntityProcessCol(Orig_BikeProcessEntCol, self, other, cp);
 }
 static int Hook_MonsterProcessEntCol(void* self, void* other, CColPoint* cp)
 {
-    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
-        return 0;
-    return Orig_MonsterProcessEntCol ? Orig_MonsterProcessEntCol(self, other, cp) : 0;
+    return tanganiEntityProcessCol(Orig_MonsterProcessEntCol, self, other, cp);
 }
 static int Hook_TrailerProcessEntCol(void* self, void* other, CColPoint* cp)
 {
-    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
-        return 0;
-    return Orig_TrailerProcessEntCol ? Orig_TrailerProcessEntCol(self, other, cp) : 0;
+    return tanganiEntityProcessCol(Orig_TrailerProcessEntCol, self, other, cp);
 }
 static int Hook_VehProcessEntCol(void* self, void* other, CColPoint* cp)
 {
-    if (apakahKamuiPhasingAktif() && !gKamuiInVehicle.load() && other != nullptr && other == ambilCJAktifKamui())
-        return 0;
-    return Orig_VehProcessEntCol ? Orig_VehProcessEntCol(self, other, cp) : 0;
+    return tanganiEntityProcessCol(Orig_VehProcessEntCol, self, other, cp);
+}
+static int Hook_BoatProcessEntCol(void* self, void* other, CColPoint* cp)
+{
+    return tanganiEntityProcessCol(Orig_BoatProcessEntCol, self, other, cp);
+}
+static int Hook_HeliProcessEntCol(void* self, void* other, CColPoint* cp)
+{
+    return tanganiEntityProcessCol(Orig_HeliProcessEntCol, self, other, cp);
+}
+static int Hook_PlaneProcessEntCol(void* self, void* other, CColPoint* cp)
+{
+    return tanganiEntityProcessCol(Orig_PlaneProcessEntCol, self, other, cp);
+}
+static int Hook_BmxProcessEntCol(void* self, void* other, CColPoint* cp)
+{
+    return tanganiEntityProcessCol(Orig_BmxProcessEntCol, self, other, cp);
+}
+static int Hook_QuadProcessEntCol(void* self, void* other, CColPoint* cp)
+{
+    return tanganiEntityProcessCol(Orig_QuadProcessEntCol, self, other, cp);
+}
+static int Hook_TrainProcessEntCol(void* self, void* other, CColPoint* cp)
+{
+    return tanganiEntityProcessCol(Orig_TrainProcessEntCol, self, other, cp);
 }
 
-// Scanner terfokus tanpa terpotong batas KAMUI_PROBE untuk cek simbol v3 yang mungkin beda overload
+// Scanner terfokus untuk simbol Kamui v3/v4 (termasuk kendaraan & Climb)
 static int scanKamuiV3SymCallback(struct dl_phdr_info* info, size_t, void*)
 {
     if (info == nullptr || info->dlpi_name == nullptr) return 0;
@@ -2860,10 +3929,13 @@ static int scanKamuiV3SymCallback(struct dl_phdr_info* info, size_t, void*)
 
     const char* kCari[] = {
         "FightHitPed", "BeHitWhileBlocking", "CTaskSimpleBeHit",
-        "DoBulletImpact", "FightStrike", "ProcessLineOfSight", "Climb"
+        "DoBulletImpact", "FightStrike", "ProcessLineOfSight", "Climb",
+        "CMonsterTruck", "CTrailer", "CQuadBike",
+        "CBoat", "CHeli", "CPlane", "CBmx", "CTrain"
     };
+    const int kJumlahCari = static_cast<int>(sizeof(kCari) / sizeof(kCari[0]));
     int dicetak = 0;
-    for (std::uint32_t i = 0; i < jmlSym && dicetak < 120; ++i)
+    for (std::uint32_t i = 0; i < jmlSym && dicetak < 180; ++i)
     {
         std::uintptr_t entry = symtabAddr + static_cast<std::uintptr_t>(i) * sizeof(ElfW(Sym));
         if (!dalamRentang(entry, sizeof(ElfW(Sym)))) break;
@@ -2878,12 +3950,18 @@ static int scanKamuiV3SymCallback(struct dl_phdr_info* info, size_t, void*)
         const char* nama = reinterpret_cast<const char*>(strPtr);
         if (std::memchr(nama, '\0', maxCek) == nullptr) continue;
 
-        for (int k = 0; k < 7; ++k)
+        for (int k = 0; k < kJumlahCari; ++k)
         {
             if (std::strstr(nama, kCari[k]) != nullptr)
             {
+                if (k >= 7 && std::strstr(nama, "ProcessEntityCollision") == nullptr &&
+                    std::strstr(nama, "_ZTV") == nullptr &&
+                    std::strstr(nama, "VehicleDamage") == nullptr)
+                {
+                    continue;
+                }
                 char buf[320];
-                std::snprintf(buf, sizeof(buf), "KAMUI_V3_SYM %s", nama);
+                std::snprintf(buf, sizeof(buf), "KAMUI_V4_SYM %s", nama);
                 tulisLogTombol(buf);
                 ++dicetak;
                 break;
@@ -2953,6 +4031,12 @@ static void pasangSemuaHookKamui(void* handle)
     const char* sMonCol[]  = { "_ZN13CMonsterTruck22ProcessEntityCollisionEP7CEntityP9CColPoint" };
     const char* sTrlCol[]  = { "_ZN8CTrailer22ProcessEntityCollisionEP7CEntityP9CColPoint" };
     const char* sVehCol[]  = { "_ZN8CVehicle22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+    const char* sBoatCol[] = { "_ZN5CBoat22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+    const char* sHeliCol[] = { "_ZN5CHeli22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+    const char* sPlnCol[]  = { "_ZN6CPlane22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+    const char* sBmxCol[]  = { "_ZN4CBmx22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+    const char* sQuadCol[] = { "_ZN9CQuadBike22ProcessEntityCollisionEP7CEntityP9CColPoint" };
+    const char* sTrnCol[]  = { "_ZN6CTrain22ProcessEntityCollisionEP7CEntityP9CColPoint" };
 
     // Kamui v3: Anti-Hit-Reaction & Efek Tembakan Tembus
     const char* sBulletImp[] = {
@@ -2981,6 +4065,17 @@ static void pasangSemuaHookKamui(void* handle)
     const char* sPedOutVeh[] = { "_ZN4CPed25PositionPedOutOfCollisionEiP8CVehicleb" };
     const char* sTaskFall[]  = { "_ZN15CTaskSimpleFall10ProcessPedEP4CPed" };
 
+    // Kamui v4 Kendaraan: Anti-Damage, Anti-KnockOff, Anti-KillPed, Anti-Blade
+    const char* sCanVehDmg[]  = { "_ZN8CVehicle19CanVehicleBeDamagedEP7CEntity11eWeaponTypePh" };
+    const char* sVehInflict[] = { "_ZN8CVehicle13InflictDamageEP7CEntity11eWeaponTypef7CVector" };
+    const char* sAutoDmg[]    = { "_ZN11CAutomobile13VehicleDamageEftP7CEntityP7CVectorS3_11eWeaponType" };
+    const char* sBikeDmg[]    = { "_ZN5CBike13VehicleDamageEftP7CEntityP7CVectorS3_11eWeaponType" };
+    const char* sVehDmg[]     = { "_ZN8CVehicle13VehicleDamageEftP7CEntityP7CVectorS3_11eWeaponType" };
+    const char* sKnockOff[]   = { "_ZN5CBike19DamageKnockOffRiderEP8CVehicleftP7CEntityR7CVectorS5_" };
+    const char* sKillPedCar[] = { "_ZN4CPed14KillPedWithCarEP8CVehiclefb" };
+    const char* sFightHitCar[]= { "_ZN16CTaskSimpleFight11FightHitCarEP4CPedP8CVehicleR7CVectorS5_sh" };
+    const char* sBladeCol[]   = { "_ZN8CVehicle16DoBladeCollisionE7CVectorR7CMatrixsff" };
+
     pasangSatuHookKamui(handle, "ApplyFriction(Ent)",  sFricEnt,   1, Hook_ApplyFrictionEnt,    &Orig_ApplyFrictionEnt);
     pasangSatuHookKamui(handle, "ApplyFriction(Phys)", sFricPhys,  1, Hook_ApplyFrictionPhys,   &Orig_ApplyFrictionPhys);
     pasangSatuHookKamui(handle, "ApplySoftCol(Ent)",   sSoftEnt,   1, Hook_ApplySoftColEnt,     &Orig_ApplySoftColEnt);
@@ -2989,11 +4084,19 @@ static void pasangSemuaHookKamui(void* handle)
     pasangSatuHookKamui(handle, "PosPedOutOfCol(Veh)", sPedOutVeh, 1, Hook_PosPedOutOfColVeh,   &Orig_PosPedOutOfColVeh);
     pasangSatuHookKamui(handle, "TaskFallProcPed",     sTaskFall,  1, Hook_TaskFall_ProcessPed, &Orig_TaskFall_ProcessPed);
 
-
     dl_iterate_phdr(scanKamuiV3SymCallback, nullptr);
 
     pasangSatuHookKamui(handle, "GenerateDamageEvent",  sDmg,         2, Hook_GenerateDamageEvent,        &Orig_GenerateDamageEvent);
     pasangSatuHookKamui(handle, "CanPhysicalBeDamaged", sCanDmg,      1, Hook_CanPhysicalBeDamaged,       &Orig_CanPhysicalBeDamaged);
+    pasangSatuHookKamui(handle, "CanVehBeDamaged",      sCanVehDmg,   1, Hook_CanVehicleBeDamaged,        &Orig_CanVehicleBeDamaged);
+    pasangSatuHookKamui(handle, "VehInflictDamage",     sVehInflict,  1, Hook_VehicleInflictDamage,       &Orig_VehicleInflictDamage);
+    pasangSatuHookKamui(handle, "AutoVehDamage",        sAutoDmg,     1, Hook_AutoVehicleDamage,          &Orig_AutoVehicleDamage);
+    pasangSatuHookKamui(handle, "BikeVehDamage",        sBikeDmg,     1, Hook_BikeVehicleDamage,          &Orig_BikeVehicleDamage);
+    pasangSatuHookKamui(handle, "VehBaseDamage",        sVehDmg,      1, Hook_VehVehicleDamage,           &Orig_VehVehicleDamage);
+    pasangSatuHookKamui(handle, "DamageKnockOff",       sKnockOff,    1, Hook_DamageKnockOffRider,        &Orig_DamageKnockOffRider);
+    pasangSatuHookKamui(handle, "KillPedWithCar",       sKillPedCar,  1, Hook_KillPedWithCar,             &Orig_KillPedWithCar);
+    pasangSatuHookKamui(handle, "FightHitCar",          sFightHitCar, 1, Hook_FightHitCar,                &Orig_FightHitCar);
+    pasangSatuHookKamui(handle, "DoBladeCollision",     sBladeCol,    1, Hook_DoBladeCollision,           &Orig_DoBladeCollision);
     pasangSatuHookKamui(handle, "DoBulletImpact",       sBulletImp,   3, Hook_DoBulletImpact,             &Orig_DoBulletImpact);
     pasangSatuHookKamui(handle, "TaskBeHitProcPed",     sBeHit,       1, Hook_TaskBeHit_ProcessPed,       &Orig_TaskBeHit_ProcessPed);
     pasangSatuHookKamui(handle, "TaskBeHitMovProcPed",  sBeHitMoving, 1, Hook_TaskBeHitMoving_ProcessPed, &Orig_TaskBeHitMoving_ProcessPed);
@@ -3013,6 +4116,12 @@ static void pasangSemuaHookKamui(void* handle)
     pasangSatuHookKamui(handle, "MonsterProcEntCol",    sMonCol,      1, Hook_MonsterProcessEntCol,       &Orig_MonsterProcessEntCol);
     pasangSatuHookKamui(handle, "TrailerProcEntCol",    sTrlCol,      1, Hook_TrailerProcessEntCol,       &Orig_TrailerProcessEntCol);
     pasangSatuHookKamui(handle, "VehProcEntCol",        sVehCol,      1, Hook_VehProcessEntCol,           &Orig_VehProcessEntCol);
+    pasangSatuHookKamui(handle, "BoatProcEntCol",       sBoatCol,     1, Hook_BoatProcessEntCol,          &Orig_BoatProcessEntCol);
+    pasangSatuHookKamui(handle, "HeliProcEntCol",       sHeliCol,     1, Hook_HeliProcessEntCol,          &Orig_HeliProcessEntCol);
+    pasangSatuHookKamui(handle, "PlaneProcEntCol",      sPlnCol,      1, Hook_PlaneProcessEntCol,         &Orig_PlaneProcessEntCol);
+    pasangSatuHookKamui(handle, "BmxProcEntCol",        sBmxCol,      1, Hook_BmxProcessEntCol,           &Orig_BmxProcessEntCol);
+    pasangSatuHookKamui(handle, "QuadProcEntCol",       sQuadCol,     1, Hook_QuadProcessEntCol,          &Orig_QuadProcessEntCol);
+    pasangSatuHookKamui(handle, "TrainProcEntCol",      sTrnCol,      1, Hook_TrainProcessEntCol,         &Orig_TrainProcessEntCol);
 }
 
 static void* ambilClumpCJAman(void* cj, bool catatLog)
@@ -3460,6 +4569,20 @@ static void jalankanShunshin()
         float tz = (isBoat || isHeli) ? (posAwal.z + 0.15f) : (hitungZTanah(tx, ty, posAwal.z) + 0.9f);
         CVector posAkhir = { tx, ty, tz };
         gFnTeleportEntity(veh, posAkhir, 0);
+        if (gKamuiActive.load())
+        {
+            if (!isBoat && !isHeli)
+            {
+                gKamuiLastGroundZ = tz - 0.9f;
+                gKamuiAdaGroundZ  = true;
+            }
+            gKamuiVehPosX.store(posAkhir.x);
+            gKamuiVehPosY.store(posAkhir.y);
+            gKamuiVehPosZ.store(posAkhir.z);
+            gKamuiHoldGround.store(false);
+            gKamuiTrlAdaGroundZ = false;
+            gKamuiTrlHoldGround.store(false);
+        }
 
         char logBuf[160];
         std::snprintf(logBuf, sizeof(logBuf),
@@ -4777,6 +5900,48 @@ static void probeBlokStreaming()
         OnKamuiButtonTap(sekarang, cjKamui);
     }
 
+    int frameNow = gKamuiFrameCounter.fetch_add(1) + 1;
+
+    // Grace untuk kendaraan yang baru saja ditinggal turun oleh CJ saat Kamui ON
+    int exitGrace = gKamuiExitVehGrace.load();
+    if (exitGrace > 0)
+    {
+        if (exitGrace == 1)
+        {
+            gKamuiExitVehGrace.store(0);
+            gKamuiExitVehPtr.store(nullptr);
+            gKamuiExitTrlPtr.store(nullptr);
+            gKamuiExitVehHoldGround.store(false);
+            gKamuiExitTrlHoldGround.store(false);
+            gKamuiExitVehAdaGroundZ = false;
+            gKamuiExitTrlAdaGroundZ = false;
+        }
+        else
+        {
+            gKamuiExitVehGrace.store(exitGrace - 1);
+            void* exVeh = gKamuiExitVehPtr.load();
+            if (exVeh != nullptr)
+            {
+                jagaBatasZKamuiVeh(exVeh, gKamuiExitVehKind.load(),
+                                   gKamuiExitVehPosX, gKamuiExitVehPosY, gKamuiExitVehPosZ,
+                                   gKamuiExitVehBottomOff, gKamuiExitVehHoldGround,
+                                   gKamuiExitVehAdaGroundZ, gKamuiExitVehLastGroundZ,
+                                   gKamuiExitVehCalibFromGround, gKamuiLastVehEmergencyTp,
+                                   sekarang, false, false);
+            }
+            void* exTrl = gKamuiExitTrlPtr.load();
+            if (exTrl != nullptr)
+            {
+                jagaBatasZKamuiVeh(exTrl, gKamuiExitTrlKind.load(),
+                                   gKamuiExitTrlPosX, gKamuiExitTrlPosY, gKamuiExitTrlPosZ,
+                                   gKamuiExitTrlBottomOff, gKamuiExitTrlHoldGround,
+                                   gKamuiExitTrlAdaGroundZ, gKamuiExitTrlLastGroundZ,
+                                   gKamuiExitTrlCalibFromGround, gKamuiLastTrlEmergencyTp,
+                                   sekarang, true, false);
+            }
+        }
+    }
+
     int grace = gKamuiTransitionGrace.load();
     if (gKamuiActive.load())
     {
@@ -4788,38 +5953,179 @@ static void probeBlokStreaming()
         else
         {
             gKamuiPlayerPtr.store(cjKamui);
-            bool prevInVeh = gKamuiInVehicle.load();
-            bool inVeh = (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(0, false) != nullptr);
+            bool  prevInVeh = gKamuiInVehicle.load();
+            void* prevVeh   = gKamuiVehiclePtr.load();
+            void* prevTrl   = gKamuiTrailerPtr.load();
+            void* vehNow    = (gFnFindPlayerVehicle != nullptr) ? gFnFindPlayerVehicle(0, false) : nullptr;
+            bool  inVeh     = (vehNow != nullptr);
             gKamuiInVehicle.store(inVeh);
-            if (inVeh != prevInVeh)
+
+            if (inVeh && (!prevInVeh || vehNow != prevVeh))
             {
-                gKamuiAdaGroundZ = false;
-                gKamuiHoldGround.store(false);
+                if (prevVeh != nullptr && prevVeh != vehNow)
+                {
+                    simpanKeExitVehGrace(prevVeh, prevTrl);
+                }
+                else if (vehNow == gKamuiExitVehPtr.load())
+                {
+                    gKamuiExitVehGrace.store(0);
+                    gKamuiExitVehPtr.store(nullptr);
+                    gKamuiExitTrlPtr.store(nullptr);
+                }
+                inisialisasiKendaraanKamui(vehNow, sekarang, "KAMUI_VEH_ENTER");
             }
-            if (!inVeh)
-                jagaBatasZKamui(cjKamui, sekarang);
+            else if (!inVeh && prevInVeh)
+            {
+                if (prevVeh != nullptr)
+                {
+                    simpanKeExitVehGrace(prevVeh, prevTrl);
+                }
+                resetStateKendaraanKamui();
+                gKamuiAdaGroundZ = false;
+                gKamuiLastGroundZ = 0.0f;
+                tulisLogTombol("KAMUI_VEH_EXIT: kembali ke mode jalan kaki (exit-grace aktif)");
+            }
+
+            if (inVeh && vehNow != nullptr)
+            {
+                jagaBatasZKamuiVeh(vehNow, gKamuiVehKind.load(),
+                                   gKamuiVehPosX, gKamuiVehPosY, gKamuiVehPosZ,
+                                   gKamuiVehBottomOff, gKamuiHoldGround,
+                                   gKamuiAdaGroundZ, gKamuiLastGroundZ,
+                                   gKamuiVehCalibFromGround, gKamuiLastVehEmergencyTp,
+                                   sekarang, false, true);
+
+                // Deteksi / pantau trailer atau mobil yang diderek
+                CVector vPos = { gKamuiVehPosX.load(), gKamuiVehPosY.load(), gKamuiVehPosZ.load() };
+                void* trlNow = cariTrailerTerhubungAman(vehNow, vPos, sekarang);
+                if (trlNow != nullptr)
+                {
+                    if (trlNow != gKamuiTrailerPtr.load())
+                    {
+                        int trlKind = klasifikasiKendaraanKamui(trlNow);
+                        float trlOff = hitungBottomOffsetKendaraan(trlNow, trlKind, nullptr);
+                        gKamuiTrailerPtr.store(trlNow);
+                        gKamuiTrlKind.store(trlKind);
+                        gKamuiTrlBottomOff.store(trlOff);
+                        gKamuiTrlAdaGroundZ = false;
+                        gKamuiTrlCalibFromGround = false;
+                        gKamuiTrlHoldGround.store(false);
+                        char tBuf[140];
+                        std::snprintf(tBuf, sizeof(tBuf),
+                            "KAMUI_VEH_TRAILER: TERDETEKSI kind=%s bOff=%.2f offT=%d/%d",
+                            namaJenisKendaraanKamui(trlKind), trlOff,
+                            gKamuiOffTrailerCache, gKamuiOffTractorCache);
+                        tulisLogTombol(tBuf);
+                    }
+                    jagaBatasZKamuiVeh(trlNow, gKamuiTrlKind.load(),
+                                       gKamuiTrlPosX, gKamuiTrlPosY, gKamuiTrlPosZ,
+                                       gKamuiTrlBottomOff, gKamuiTrlHoldGround,
+                                       gKamuiTrlAdaGroundZ, gKamuiTrlLastGroundZ,
+                                       gKamuiTrlCalibFromGround, gKamuiLastTrlEmergencyTp,
+                                       sekarang, true, true);
+                }
+            }
             else
-                gKamuiHoldGround.store(false);
+            {
+                jagaBatasZKamui(cjKamui, sekarang);
+            }
         }
     }
     else if (grace > 0)
     {
-        bool inVeh = (gFnFindPlayerVehicle != nullptr && gFnFindPlayerVehicle(0, false) != nullptr);
-        gKamuiInVehicle.store(inVeh);
-        if (grace == 1)
+        if (gKamuiInVehicle.load() && gKamuiVehiclePtr.load() != nullptr)
         {
-            gKamuiTransitionGrace.store(0);
-            gKamuiHoldGround.store(false);
-            gKamuiAdaGroundZ  = false;
-            gKamuiLastGroundZ = 0.0f;
+            void* cachedVeh = gKamuiVehiclePtr.load();
+            void* vehNow    = (gFnFindPlayerVehicle != nullptr) ? gFnFindPlayerVehicle(0, false) : nullptr;
+            bool masihOverlap = (frameNow - gKamuiLastOverlapFrame.load() <= 3);
+            ++gKamuiVehGraceElapsed;
+
+            if (vehNow != cachedVeh)
+            {
+                // CJ turun saat grace berlangsung -> pindahkan perlindungan ke exit-veh-grace
+                simpanKeExitVehGrace(cachedVeh, gKamuiTrailerPtr.load());
+                resetStateKendaraanKamui();
+                gKamuiInVehicle.store(false);
+                gKamuiTransitionGrace.store(0);
+                gKamuiAdaGroundZ  = false;
+                gKamuiLastGroundZ = 0.0f;
+                tulisLogTombol("KAMUI_VEH_GRACE: CJ turun, lanjut di exit-grace");
+            }
+            else
+            {
+                jagaBatasZKamuiVeh(cachedVeh, gKamuiVehKind.load(),
+                                   gKamuiVehPosX, gKamuiVehPosY, gKamuiVehPosZ,
+                                   gKamuiVehBottomOff, gKamuiHoldGround,
+                                   gKamuiAdaGroundZ, gKamuiLastGroundZ,
+                                   gKamuiVehCalibFromGround, gKamuiLastVehEmergencyTp,
+                                   sekarang, false, true);
+                void* trl = gKamuiTrailerPtr.load();
+                if (trl != nullptr)
+                {
+                    jagaBatasZKamuiVeh(trl, gKamuiTrlKind.load(),
+                                       gKamuiTrlPosX, gKamuiTrlPosY, gKamuiTrlPosZ,
+                                       gKamuiTrlBottomOff, gKamuiTrlHoldGround,
+                                       gKamuiTrlAdaGroundZ, gKamuiTrlLastGroundZ,
+                                       gKamuiTrlCalibFromGround, gKamuiLastTrlEmergencyTp,
+                                       sekarang, true, true);
+                }
+
+                if (masihOverlap && gKamuiVehGraceElapsed < kKamuiVehGraceMaxFrames)
+                {
+                    gKamuiVehQuietFrames = 0;
+                    int nextG = (grace < kKamuiVehGraceHoldMin) ? kKamuiVehGraceHoldMin : grace;
+                    gKamuiTransitionGrace.store(nextG);
+                    if (sekarang - gKamuiLastGraceLog >= 1.0)
+                    {
+                        gKamuiLastGraceLog = sekarang;
+                        char gBuf[128];
+                        std::snprintf(gBuf, sizeof(gBuf),
+                            "KAMUI_VEH_GRACE: masih overlap objek, grace ditahan (%d/%d)",
+                            gKamuiVehGraceElapsed, kKamuiVehGraceMaxFrames);
+                        tulisLogTombol(gBuf);
+                    }
+                }
+                else
+                {
+                    ++gKamuiVehQuietFrames;
+                    int nextG = grace - 1;
+                    bool selesai = (nextG <= 0) ||
+                                   (gKamuiVehQuietFrames >= kKamuiVehGraceQuietDone) ||
+                                   (gKamuiVehGraceElapsed >= kKamuiVehGraceMaxFrames);
+                    if (selesai)
+                    {
+                        bool kenaTimeout = (gKamuiVehGraceElapsed >= kKamuiVehGraceMaxFrames && masihOverlap);
+                        gKamuiTransitionGrace.store(0);
+                        gKamuiInVehicle.store(false);
+                        resetStateKendaraanKamui();
+                        gKamuiAdaGroundZ  = false;
+                        gKamuiLastGroundZ = 0.0f;
+                        tulisLogTombol(kenaTimeout
+                            ? "KAMUI_VEH_GRACE: SELESAI (batas waktu aman tercapai)"
+                            : "KAMUI_VEH_GRACE: SELESAI (kendaraan bersih keluar objek)");
+                    }
+                    else
+                    {
+                        gKamuiTransitionGrace.store(nextG);
+                    }
+                }
+            }
         }
         else
         {
-            gKamuiTransitionGrace.store(grace - 1);
-            if (!inVeh && cjKamui != nullptr)
-                jagaBatasZKamui(cjKamui, sekarang);
-            else
+            if (grace == 1)
+            {
+                gKamuiTransitionGrace.store(0);
                 gKamuiHoldGround.store(false);
+                gKamuiAdaGroundZ  = false;
+                gKamuiLastGroundZ = 0.0f;
+            }
+            else
+            {
+                gKamuiTransitionGrace.store(grace - 1);
+                if (cjKamui != nullptr)
+                    jagaBatasZKamui(cjKamui, sekarang);
+            }
         }
     }
 
